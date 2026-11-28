@@ -1302,8 +1302,10 @@ test('learn skill is project-agnostic and preserves proposal-first learning gate
   // I/O Matrix Row 3: Classify Rule vs. Skill, prefer updating existing, and enforce 24 KB / 24,000-byte + aggregate budget guard.
   assert.match(learnSkill, /Rules vs\. Skills/i, 'learn/SKILL.md must classify Rules vs. Skills')
   assert.match(learnSkill, /updating an existing Rule or Skill/i, 'learn/SKILL.md must prefer updating existing files before creating new ones')
-  assert.match(learnSkill, /24 KB \(24,000 bytes\)/, 'learn/SKILL.md must enforce the 24 KB / 24,000-byte per-file rule cap')
-  assert.match(learnSkill, /unscoped rule files[\s\S]*@\[label\]\(path\)[\s\S]*20,000-token/i,
+  assert.match(learnSkill, /24 KB \(24,000 bytes\)/, 'learn/SKILL.md must document the 24 KB / 24,000-byte Antigravity rule cap')
+  assert.match(learnSkill, /Antigravity[\s\S]*24 KB \(24,000 bytes\)[\s\S]*`unknown`/i,
+    'learn/SKILL.md must scope host-specific rule caps and mark undocumented host limits as unknown')
+  assert.match(learnSkill, /unscoped rule\s+files[\s\S]*@\[label\]\(path\)[\s\S]*20,000-token/i,
     'learn/SKILL.md must account for aggregate budget across unscoped rules and expanded @ includes')
   assert.match(learnSkill, /<= 200-300/, 'learn/SKILL.md must state a concise SKILL.md size guideline')
   assert.match(learnSkill, /do not\s+append/i, 'learn/SKILL.md must forbid appending to over-budget files')

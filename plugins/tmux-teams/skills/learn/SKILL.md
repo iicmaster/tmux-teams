@@ -77,18 +77,25 @@ and context budgets:
 1. **Measure current size:** Check byte count (`wc -c <path>`) and line count,
    including any host-expanded `@[label](path)` includes.
 2. **Respect per-file and aggregate budgets:**
-   - **Rule cap:** **24 KB (24,000 bytes)** per rule file (over-cap rules are
-     truncated on line boundaries by hosts such as Antigravity).
-   - **Aggregate rules budget:** Account for aggregate context budget across all
-     always-on/global rules — including unscoped rule files without `paths:` or
-     `trigger` scoping and expanded `@[label](path)` includes (e.g., a 20,000-token
-     aggregate budget where over-budget rules demote to pointers).
+   - **Rule cap:** Verify the active host's documented per-file rule cap before
+     applying it (for Antigravity, this is **24 KB (24,000 bytes)** per rule
+     file, where over-cap rules truncate on line boundaries). For hosts without
+     a verified cap, record the limit as `unknown` (no verified host limit found)
+     rather than asserting another host's threshold.
+   - **Aggregate rules budget:** Check the active host's documented aggregate
+     context budget across all always-on/global rules — including unscoped rule
+     files without `paths:` or `trigger` scoping and expanded `@[label](path)`
+     includes (for Antigravity, a **20,000-token** aggregate budget where
+     over-budget rules demote to pointers). If the active host does not document
+     an aggregate limit, mark it `unknown` and keep rules concise without
+     fabricating thresholds.
    - **Skill conciseness:** Keep core `SKILL.md` concise (around `<= 200-300`
      lines), offloading bulky schemas, tables, or examples into `references/`,
      `scripts/`, or `examples/`.
 3. **Never blindly append over budget:** If the target file is near, at, or over
-   24 KB / 24,000 bytes, or shows truncation/aggregate-budget pressure, **do not
-   append**. Instead, propose one of:
+   its verified host byte cap (e.g., 24 KB / 24,000 bytes on Antigravity), or
+   shows truncation/aggregate-budget pressure, **do not append**. Instead, propose
+   one of:
    - **Condense:** Tighten or deduplicate existing stale/verbose lines to stay under budget.
    - **Split into a scoped rule:** Move path- or directory-specific guidance into
      `.claude/rules/<topic>.md`, `.agents/rules/<topic>.md`, or subdirectory `AGENTS.md` / `GEMINI.md`.
@@ -153,9 +160,10 @@ unambiguous partial approval and include:
    verification status).
 3. **Target Path(s) & Symlink / Host Check:** Canonical target path(s), resolved
    symlink(s), divergent-file choice (if any), and active host loading check.
-4. **Size & Budget Impact:** Current bytes/lines, projected post-edit size, 24 KB
-   (24,000-byte) cap status, expanded `@[label](path)` / aggregate budget impact,
-   and any condensation/split plan.
+4. **Size & Budget Impact:** Current bytes/lines, projected post-edit size,
+   active host cap status (verified limit such as Antigravity's 24 KB /
+   24,000-byte cap, or `unknown` if undocumented by the active host), expanded
+   `@[label](path)` / aggregate budget impact, and any condensation/split plan.
 5. **Proposed Diff / Content:** Exact unified diff or fenced content per item ID.
 6. **Open Questions & Approval Prompt:** Unresolved scope/intent/target questions
    and prompt to approve all, approve by item ID (`[1]`, `[2]`, ...), request
@@ -182,7 +190,9 @@ unambiguous partial approval and include:
      ensuring proper YAML quoting when `description` contains `: ` or special characters.
 4. **Re-measure size & budget:** Run post-edit byte checks (`wc -c`) on modified
    **and newly created** files, expanded `@[label](path)` includes, and aggregate
-   always-on/unscoped rules budget; confirm rules stay under **24 KB / 24,000 bytes**.
+   always-on/unscoped rules budget; confirm rules stay within any verified host
+   cap (e.g., **24 KB / 24,000 bytes** on Antigravity) or note `unknown` when
+   the active host documents none.
 5. **Safety & hygiene scan:** Confirm no secrets, API keys, tokens, PII,
    machine-local home paths, or out-of-scope files were written.
 6. **Post-edit repair boundary:** If fixing a post-edit budget or validation failure
@@ -193,7 +203,7 @@ unambiguous partial approval and include:
 
 - **Skipping the proposal gate** or self-approving in headless/subagent runs.
 - **No-op noise** when no verified lesson exists or existing rules already cover it.
-- **Blind append over budget** past 24,000 bytes or into truncated aggregate rules.
+- **Blind append over budget or false budget claims** past a verified host cap (such as 24,000 bytes on Antigravity), into truncated aggregate rules, or applying undocumented host caps instead of marking them `unknown`.
 - **Broken or dangling symlink** from writing onto a symlink path or assuming GNU `readlink -f`.
 - **Wrong host path, unregistered OpenCode rule, or broken YAML/JSON** (unquoted `: ` in `description`, frontmatter on `AGENTS.md`/`GEMINI.md`).
 - **Sensitive leakage or silent gitignoring** of credentials, PII, home paths, or unintended `.local.md` commits.
