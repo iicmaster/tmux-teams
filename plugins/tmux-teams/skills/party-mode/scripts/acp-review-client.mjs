@@ -195,24 +195,53 @@ function runnerOwnedCoverageInstructions(packet) {
 function runnerOwnedReviewScopeInstructions(packet) {
   const scope = packet?.review_gate?.review_scope
   if (scope === undefined) return []
-  if (scope?.schema !== 'tmux-teams.pre-dispatch-plan-review.v1' ||
-      scope.stage !== 'before_worker_dispatch') {
-    throw new ReviewTransportError(
-      'input',
-      'pre-dispatch review scope contract is malformed',
-    )
+  if (scope?.schema === 'tmux-teams.pre-dispatch-plan-review.v1' &&
+      scope.stage === 'before_worker_dispatch') {
+    return [
+      'Runner-enforced scope: this is a PRE-DISPATCH PLAN-QUALITY review, not ' +
+        'post-execution acceptance and not proof that target outcomes already exist.',
+      'PASS means the bounded plan is internally consistent and gives every ' +
+        'target acceptance criterion a concrete implementation, verification, ' +
+        'and evidence path with no unresolved blocker. Do not demand future ' +
+        'receipt, test, or outbox artifacts at this stage.',
+      'Do not attest packet-authored hashes as independently verified. Assess ' +
+        'whether the controller plan mechanically recomputes those identities ' +
+        'before dispatch and independently verifies resulting evidence afterward.',
+    ]
   }
-  return [
-    'Runner-enforced scope: this is a PRE-DISPATCH PLAN-QUALITY review, not ' +
-      'post-execution acceptance and not proof that target outcomes already exist.',
-    'PASS means the bounded plan is internally consistent and gives every ' +
-      'target acceptance criterion a concrete implementation, verification, ' +
-      'and evidence path with no unresolved blocker. Do not demand future ' +
-      'receipt, test, or outbox artifacts at this stage.',
-    'Do not attest packet-authored hashes as independently verified. Assess ' +
-      'whether the controller plan mechanically recomputes those identities ' +
-      'before dispatch and independently verifies resulting evidence afterward.',
-  ]
+  if (scope?.schema === 'tmux-teams.post-execution-completion-review.v1' &&
+      scope.stage === 'after_execution') {
+    return [
+      'Runner-enforced scope: this is a POST-EXECUTION COMPLETION review of the ' +
+        'static packet below. Evaluate ONLY the bytes supplied in this packet; ' +
+        'do not inspect the repository or invoke any tool. If required context ' +
+        'is absent from the packet, report the missing coverage as a finding or residual risk.',
+      'Deletion prior: inspect every removed or replaced hunk (- lines and any ' +
+        'packet deleted[] entries) for lost invariants, behavioral regressions, ' +
+        'orphaned references, or broken contracts.',
+      'Verification-gap prior: inspect verification evidence in the packet for ' +
+        'regression gaps, tests that pass only via mocks/stubs or skipped runs, ' +
+        'or un-adopted sibling paths visible inside the packet.',
+      'Intent-alignment prior: compare the changed surface against packet ' +
+        'verbatim_intent (when present) and verify tests exercise the intended ' +
+        'outermost surface rather than an internal proxy.',
+    ]
+  }
+  throw new ReviewTransportError(
+    'input',
+    'review scope contract is malformed',
+  )
+}
+
+function runnerOwnedRoundTableInstruction(packet) {
+  const stage = packet?.review_gate?.review_scope?.stage
+  if (stage === 'before_worker_dispatch') {
+    return 'Think as a bmad-party-mode anti-consensus plan-critique round-table: 3-5 named voices (architect, skeptic, operations/risk, verification) challenging hidden assumptions, sequencing, and cheaper alternatives, addressing each other, not merged into consensus. Fold their findings into the single JSON object required below — emit the dialogue nowhere.'
+  }
+  if (stage === 'after_execution') {
+    return 'Think as a bmad-party-mode adversarial code-review round-table: 3-5 named voices (correctness, security, deletion/edge-case, verification-gap) inspecting the static packet for regressions and missing coverage, addressing each other, not merged into consensus. Fold their findings into the single JSON object required below — emit the dialogue nowhere.'
+  }
+  return 'Think as a bmad-party-mode round-table: 3-5 named voices with distinct expertise and genuine disagreements, addressing each other, not merged into consensus. Fold their findings into the single JSON object required below — emit the dialogue nowhere.'
 }
 
 const text = (v) => typeof v === 'string' ? v : ''
@@ -1233,7 +1262,7 @@ export async function runAcpReview({
         // discussion into the ONE closed-schema JSON object below. The panel
         // and isolation checks still run in the gate; only the reasoning style
         // inside the lane changes. Never emit the dialogue: stdout is the JSON.
-        'Think as a bmad-party-mode round-table: 3-5 named voices with distinct expertise and genuine disagreements, addressing each other, not merged into consensus. Fold their findings into the single JSON object required below — emit the dialogue nowhere.',
+        runnerOwnedRoundTableInstruction(prepared.packet),
         'Return exactly one JSON object and no markdown, prose, tools, or additional JSON documents.',
         'Use exactly this closed schema (no extra keys):',
         '{"schema_version":1,"verdict":"PASS|OBJECTIONS|BLOCKED","assessment":"20-4000 chars explaining what was checked","findings":[{"criterion_id":"stable acceptance-criterion id","category":"correctness|security|tests|docs|operations","location":"file:line or packet section","summary":"8-1000 chars","evidence":"12-2000 chars tied to the packet","blocking":true}],"residual_risks":["bounded risk text"]}',

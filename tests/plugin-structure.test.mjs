@@ -1364,3 +1364,46 @@ test('learn skill is project-agnostic and preserves proposal-first learning gate
   assert.match(delegationSection, /- `tmux-teams:handoff`[\s\S]*\n- `tmux-teams:learn` — /,
     'README.md must list tmux-teams:learn under Delegation right after tmux-teams:handoff')
 })
+
+test('party-mode slimming preserves core contracts, phase references, D2-B/D3-A closeout guards, and clean regression catalog', () => {
+  const partySkill = readText(join(PLUGIN, 'skills/party-mode/SKILL.md'))
+  const lines = partySkill.split('\n').length
+  assert.ok(lines <= 350, `party-mode/SKILL.md must stay concise (<= 350 lines, got ${lines})`)
+  for (const anchor of [
+    'party-auto',
+    'Frontier always',
+    'Non-Negotiables',
+    'review-gate.mjs',
+    'grill gate',
+    'references/auto-plan-grill.md',
+    'references/auto-execute.md',
+    'references/auto-verify-closeout.md',
+    'references/transport-rationale.md',
+    'references/regression-checks.md',
+  ]) {
+    assert.ok(partySkill.includes(anchor), `party-mode/SKILL.md missing required anchor/reference: ${anchor}`)
+  }
+
+  for (const refFile of [
+    'auto-plan-grill.md',
+    'auto-execute.md',
+    'auto-verify-closeout.md',
+    'transport-rationale.md',
+    'regression-checks.md',
+  ]) {
+    assert.ok(existsSync(join(PLUGIN, 'skills/party-mode/references', refFile)),
+      `missing party-mode reference file: ${refFile}`)
+  }
+
+  const closeoutRef = readText(join(PLUGIN, 'skills/party-mode/references/auto-verify-closeout.md'))
+  assert.match(closeoutRef, /readlink/, 'auto-verify-closeout.md must enforce readlink symlink check')
+  assert.match(closeoutRef, /<!-- bmad:context -->/, 'auto-verify-closeout.md must guard against editing inside <!-- bmad:context -->')
+  assert.match(closeoutRef, /Mandatory proposal-first gate/i, 'auto-verify-closeout.md must require proposal-first gate for unattended/skills/global')
+  assert.match(closeoutRef, /Never[\s\S]*trigger[\s\S]*merely because `HANDOFF\.md` exists/i,
+    'auto-verify-closeout.md must keep handoff conditional on real residue')
+  assert.match(closeoutRef, /NEVER auto-revert/, 'auto-verify-closeout.md must refuse auto-revert on pre-existing dirty files')
+
+  const checks = readText(join(PLUGIN, 'skills/party-mode/references/regression-checks.md'))
+  assert.doesNotMatch(checks, /qwen3\.8-max-preview|zai\/glm-5\.2/,
+    'regression-checks.md must not carry retired Qwen/Zai routes')
+})

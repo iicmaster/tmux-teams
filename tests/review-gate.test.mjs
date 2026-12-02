@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawn as realSpawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, writeFileSync, existsSync, readFileSync, symlinkSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname, basename } from 'node:path'
@@ -2218,4 +2219,84 @@ test('runReviewGate falls back AGY from Neon to gemini-4-hydrogen-xhigh when agy
   assert.equal(agyLane?.modelFallback?.requested, 'gemini-pro-orchestrator-neon')
   assert.equal(agyLane?.modelFallback?.model, 'gemini-4-hydrogen-xhigh')
   assert.equal(agyLane?.modelFallback?.role, 'thinker')
+})
+
+test('runAcpReview injects stage-specific round-table framing and post-execution priors, and rejects mismatched scopes before spawn', async () => {
+  const capturePrompt = async (extraPacket) => {
+    const capturedChunks = []
+    const out = await runAcpReview({
+      profile: profile('oc'),
+      lane: 'oc',
+      packet: { ...packet(), ...extraPacket },
+      timeoutMs: 3_000,
+      env: { MOCK_REVIEW_BEHAVIOUR: 'ok', MOCK_REVIEW_MODEL: 'oc-review-model' },
+      spawn: (cmd, args, opts) => {
+        const child = realSpawn(cmd, args, opts)
+        const origWrite = child.stdin.write.bind(child.stdin)
+        child.stdin.write = (chunk, ...rest) => {
+          capturedChunks.push(String(chunk))
+          return origWrite(chunk, ...rest)
+        }
+        return child
+      },
+    })
+    assert.equal(out.review.verdict, 'PASS')
+    const promptMsg = capturedChunks
+      .join('')
+      .split('\n')
+      .filter(Boolean)
+      .map(line => JSON.parse(line))
+      .find(msg => msg.method === 'session/prompt')
+    assert.ok(promptMsg, 'session/prompt message was not captured')
+    return promptMsg.params.prompt.map(part => part.text).join('')
+  }
+
+  const legacyPrompt = await capturePrompt({})
+  assert.match(legacyPrompt, /Think as a bmad-party-mode round-table: 3-5 named voices with distinct expertise/)
+
+  const planPrompt = await capturePrompt({
+    review_gate: {
+      review_scope: {
+        schema: 'tmux-teams.pre-dispatch-plan-review.v1',
+        stage: 'before_worker_dispatch',
+      },
+    },
+  })
+  assert.match(planPrompt, /Think as a bmad-party-mode anti-consensus plan-critique round-table:/)
+  assert.match(planPrompt, /PRE-DISPATCH PLAN-QUALITY review/)
+
+  const completionPrompt = await capturePrompt({
+    verbatim_intent: 'Fix login redirect without dropping CSRF check',
+    deleted: [{ location: 'src/auth.mjs:12', removed: 'verifyCsrf(req)' }],
+    review_gate: {
+      review_scope: {
+        schema: 'tmux-teams.post-execution-completion-review.v1',
+        stage: 'after_execution',
+      },
+    },
+  })
+  assert.match(completionPrompt, /Think as a bmad-party-mode adversarial code-review round-table:/)
+  assert.match(completionPrompt, /POST-EXECUTION COMPLETION review/)
+  assert.match(completionPrompt, /Evaluate ONLY the bytes supplied in this packet; do not inspect the repository or invoke any tool/)
+  assert.match(completionPrompt, /Deletion prior:/)
+  assert.match(completionPrompt, /Verification-gap prior:/)
+  assert.match(completionPrompt, /Intent-alignment prior:/)
+
+  let spawned = false
+  for (const badScope of [
+    { schema: 'tmux-teams.post-execution-completion-review.v1', stage: 'before_worker_dispatch' },
+    { schema: 'tmux-teams.unknown-scope.v1', stage: 'after_execution' },
+  ]) {
+    await assert.rejects(runAcpReview({
+      profile: profile('oc'),
+      lane: 'oc',
+      packet: { ...packet(), review_gate: { review_scope: badScope } },
+      timeoutMs: null,
+      spawn: () => {
+        spawned = true
+        throw new Error('must not spawn')
+      },
+    }), error => error.code === 'input' && /review scope contract is malformed/.test(error.message))
+  }
+  assert.equal(spawned, false, 'malformed or cross-mismatched review_scope must fail before spawn')
 })
