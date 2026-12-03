@@ -465,7 +465,7 @@ export async function runReviewGate(packet, {
   }
   const expectedStage = optionExpectedStage !== undefined
     ? optionExpectedStage
-    : (process.env.REVIEW_GATE_EXPECTED_STAGE || undefined)
+    : process.env.REVIEW_GATE_EXPECTED_STAGE
   if (expectedStage !== undefined && !VALID_REVIEW_STAGES.has(expectedStage)) {
     throw new ReviewTransportError('input', 'expected review stage is invalid')
   }

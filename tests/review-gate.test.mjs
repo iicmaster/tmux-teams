@@ -2370,6 +2370,29 @@ test('runAcpReview injects stage-specific round-table framing and post-execution
     })
     assert.equal(envPass.ok, true)
     assert.deepEqual(envStages, ['after_execution', 'after_execution', 'after_execution'])
+
+    process.env.REVIEW_GATE_EXPECTED_STAGE = ''
+    await assert.rejects(runReviewGate(completionGatePacket, {
+      profiles: REVIEW_PROFILES,
+      runAcpReview: async () => {
+        envLaunched = true
+        throw new Error('must not launch lanes')
+      },
+    }), error => error.code === 'input' && /expected review stage is invalid/.test(error.message))
+    assert.equal(envLaunched, false, 'empty REVIEW_GATE_EXPECTED_STAGE must fail closed before lane launch')
+
+    delete process.env.REVIEW_GATE_EXPECTED_STAGE
+    const absentEnvStages = []
+    const legacyPacket = packet()
+    const absentPass = await runReviewGate(legacyPacket, {
+      profiles: REVIEW_PROFILES,
+      runAcpReview: async ({ profile: prof, expectedStage }) => {
+        absentEnvStages.push(expectedStage)
+        return runnerResult(prof, legacyPacket)
+      },
+    })
+    assert.equal(absentPass.ok, true)
+    assert.deepEqual(absentEnvStages, [undefined, undefined, undefined])
   } finally {
     if (prevEnvStage === undefined) delete process.env.REVIEW_GATE_EXPECTED_STAGE
     else process.env.REVIEW_GATE_EXPECTED_STAGE = prevEnvStage
