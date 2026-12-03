@@ -192,12 +192,29 @@ function runnerOwnedCoverageInstructions(packet) {
   ]
 }
 
-function runnerOwnedReviewScopeInstructions(packet) {
+export const VALID_REVIEW_STAGES = new Set(['before_worker_dispatch', 'after_execution'])
+
+function runnerOwnedReviewScopeInstructions(packet, expectedStage) {
+  if (expectedStage !== undefined && expectedStage !== null && !VALID_REVIEW_STAGES.has(expectedStage)) {
+    throw new ReviewTransportError(
+      'input',
+      'expected review stage is invalid',
+    )
+  }
   const scope = packet?.review_gate?.review_scope
-  if (scope === undefined) return []
+  if (scope === undefined) {
+    if (expectedStage !== undefined && expectedStage !== null) {
+      throw new ReviewTransportError(
+        'input',
+        'review scope stage does not match runner expected stage',
+      )
+    }
+    return []
+  }
+  let instructions = null
   if (scope?.schema === 'tmux-teams.pre-dispatch-plan-review.v1' &&
       scope.stage === 'before_worker_dispatch') {
-    return [
+    instructions = [
       'Runner-enforced scope: this is a PRE-DISPATCH PLAN-QUALITY review, not ' +
         'post-execution acceptance and not proof that target outcomes already exist.',
       'PASS means the bounded plan is internally consistent and gives every ' +
@@ -208,10 +225,9 @@ function runnerOwnedReviewScopeInstructions(packet) {
         'whether the controller plan mechanically recomputes those identities ' +
         'before dispatch and independently verifies resulting evidence afterward.',
     ]
-  }
-  if (scope?.schema === 'tmux-teams.post-execution-completion-review.v1' &&
+  } else if (scope?.schema === 'tmux-teams.post-execution-completion-review.v1' &&
       scope.stage === 'after_execution') {
-    return [
+    instructions = [
       'Runner-enforced scope: this is a POST-EXECUTION COMPLETION review of the ' +
         'static packet below. Evaluate ONLY the bytes supplied in this packet; ' +
         'do not inspect the repository or invoke any tool. If required context ' +
@@ -226,11 +242,19 @@ function runnerOwnedReviewScopeInstructions(packet) {
         'verbatim_intent (when present) and verify tests exercise the intended ' +
         'outermost surface rather than an internal proxy.',
     ]
+  } else {
+    throw new ReviewTransportError(
+      'input',
+      'review scope contract is malformed',
+    )
   }
-  throw new ReviewTransportError(
-    'input',
-    'review scope contract is malformed',
-  )
+  if (expectedStage !== undefined && expectedStage !== null && scope.stage !== expectedStage) {
+    throw new ReviewTransportError(
+      'input',
+      'review scope stage does not match runner expected stage',
+    )
+  }
+  return instructions
 }
 
 function runnerOwnedRoundTableInstruction(packet) {
@@ -693,6 +717,7 @@ export async function runAcpReview({
   env = {},
   timeoutMs = 240_000,
   targetRepository,
+  expectedStage,
   tempRoot = tmpdir(),
   spawn = nodeSpawn,
   limits = ACP_REVIEW_LIMITS,
@@ -739,7 +764,7 @@ export async function runAcpReview({
   }
   const prepared = prepareReviewPacket(packet, { maxBytes: limits.packetBytes })
   const reviewScopeInstructions =
-    runnerOwnedReviewScopeInstructions(prepared.packet)
+    runnerOwnedReviewScopeInstructions(prepared.packet, expectedStage)
   const coverageInstructions = runnerOwnedCoverageInstructions(prepared.packet)
   const runRoot = await mkdtemp(join(tempRoot, 'tmux-teams-review-'))
   const cwd = join(runRoot, 'workspace')

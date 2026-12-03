@@ -1398,10 +1398,14 @@ test('party-mode slimming preserves core contracts, phase references, D2-B/D3-A 
   const closeoutRef = readText(join(PLUGIN, 'skills/party-mode/references/auto-verify-closeout.md'))
   assert.match(closeoutRef, /readlink/, 'auto-verify-closeout.md must enforce readlink symlink check')
   assert.match(closeoutRef, /<!-- bmad:context -->/, 'auto-verify-closeout.md must guard against editing inside <!-- bmad:context -->')
+  assert.match(closeoutRef, /supersedes `\.\.\/learn\/SKILL\.md`[\s\S]*ONLY[\s\S]*interactive[\s\S]*CLAUDE\.md/i,
+    'auto-verify-closeout.md must state explicit D2-B precedence over learn/SKILL.md')
   assert.match(closeoutRef, /Mandatory proposal-first gate/i, 'auto-verify-closeout.md must require proposal-first gate for unattended/skills/global')
   assert.match(closeoutRef, /Never[\s\S]*trigger[\s\S]*merely because `HANDOFF\.md` exists/i,
     'auto-verify-closeout.md must keep handoff conditional on real residue')
-  assert.match(closeoutRef, /NEVER auto-revert/, 'auto-verify-closeout.md must refuse auto-revert on pre-existing dirty files')
+  assert.match(closeoutRef, /isolated attempt worktree[\s\S]*byte-level postimage verification/i,
+    'auto-verify-closeout.md must require worktree isolation or byte-level postimage verification before auto-revert')
+  assert.match(closeoutRef, /NEVER auto-revert/, 'auto-verify-closeout.md must refuse auto-revert on pre-existing dirty or uncertain files')
 
   const checks = readText(join(PLUGIN, 'skills/party-mode/references/regression-checks.md'))
   assert.doesNotMatch(checks, /qwen3\.8-max-preview|zai\/glm-5\.2/,

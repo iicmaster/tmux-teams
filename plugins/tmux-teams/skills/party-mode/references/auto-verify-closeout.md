@@ -54,9 +54,10 @@ Build a static completion packet containing:
   }
   ```
 
-Invoke:
+Invoke with the runner-owned expected stage bound:
 
 ```bash
+REVIEW_GATE_EXPECTED_STAGE=after_execution \
 node <party-mode>/scripts/review-gate.mjs <static-packet.json> <absolute-target-repository> > <review-report.json>
 ```
 
@@ -83,12 +84,12 @@ Retain the machine floor: **2-of-3 matching findings are `mustFix`** (`<party-mo
 
 When `bad_spec` rollback or unattended (`grill` waived) `intent_gap` triggers:
 
-1. Build an agent-only `.patch` covering tracked agent edits (`git diff HEAD -- <clean-paths>` plus `git diff --no-index /dev/null <new-untracked-path>` for newly created files — never `git add`). Save the `.patch` in a scratch/artifact directory outside tracked repo paths.
-2. Check every touched file against `pre_exec_dirty` and `pre_exec_untracked` captured before Phase 5:
-   - **Pre-execution clean files / agent-created untracked files:** safe to restore back to `HEAD` (or remove agent-only untracked files) after verifying `.patch` capture succeeded.
-   - **Pre-execution dirty files (overlap) or concurrent user edits:** **NEVER auto-revert.** Leave those files intact and **HALT `blocked`** reporting:
+1. Build an agent-only `.patch` covering tracked agent edits (`git diff HEAD -- <attributed-paths>` plus `git diff --no-index /dev/null <new-untracked-path>` for newly created files — never `git add`). Save the `.patch` in a scratch/artifact directory outside tracked repo paths.
+2. Enforce strict byte-level ownership before any revert:
+   - **Auto-revert allowed ONLY** when running inside an isolated attempt worktree, OR when byte-level postimage verification proves a pre-execution-clean tracked file's current bytes match the exact agent-produced postimage (or an untracked file is absent from `pre_exec_untracked` and matches agent-created output), ruling out concurrent user edits.
+   - **Pre-execution dirty files (`pre_exec_dirty`), concurrent user edits, or uncertain/drifted postimage attribution:** **NEVER auto-revert.** Leave those files untouched and **HALT `blocked`** reporting:
      - the `.patch` file path,
-     - the exact list of overlapping dirty files not reverted, and
+     - the exact list of un-reverted / uncertain / overlapping files, and
      - the unresolved `intent_gap` questions or `bad_spec` blocker.
 
 ### Targeted Skill Sync Contract
@@ -103,13 +104,13 @@ Do **NOT** modify `../learn/SKILL.md` or `../handoff/SKILL.md`; reference them o
 
 ### 1. Learning & Project Instructions (D2-B)
 
-Follow the safety rules of `../learn/SKILL.md` (sanitization, host budget guards, symlink preservation, no-op exit):
+**Precedence contract:** Master's D2-B standing directive supersedes `../learn/SKILL.md`'s mandatory proposal-first gate **ONLY** for **interactive** edits to canonical project `CLAUDE.md` strictly outside managed blocks (`<!-- bmad:context --> ... <!-- /bmad:context -->`), reusing `../learn/SKILL.md`'s safety guards (sanitization, symlink preservation, host budget check, no-op exit) directly without invoking `learn`'s approval gate. For **all other targets** — unattended/waived runs, skills, global rules, new rule files, or broad policy changes — `../learn/SKILL.md`'s mandatory proposal-first gate controls.
 
 - **No-Op Exit:** If the run produced no reusable lesson, constraint, or verified fix beyond existing docs, make zero instruction edits and report `ไม่มี durable instruction change`.
 - **Interactive narrow auto-apply (`CLAUDE.md` only):** Permitted **only** for canonical project `CLAUDE.md` during an **interactive** run when ALL guards pass:
   1. **Symlink preservation:** Resolve canonical target via portable `realpath` and verify `readlink` before and after editing — never write directly onto symlink `AGENTS.md` (atomic rename replaces the symlink with a plain file).
   2. **Managed-block guard:** Never edit inside `<!-- bmad:context --> ... <!-- /bmad:context -->` (those edits are overwritten on refresh); place manual durable guidance outside markers or run the proper context refresh.
-  3. **Host budget & sanitization:** Measure bytes (`wc -c`); stay under the active host's verified cap (24 KB / 24,000 bytes per rule file and 20,000-token aggregate on AGY; `unknown` when undocumented) without blindly appending, redact secrets/PII/machine-local home paths, and avoid stale names (use `CLAUDE.local.md`, never `.Codex.local.md`).
+  3. **Host budget & sanitization:** Measure bytes (`wc -c`); on **Antigravity (AGY)** keep each rule file under `24 KB (24,000 bytes)` and stay within AGY's `20,000-token` aggregate rules budget (treat hosts that do not document a limit as `unknown` without inventing thresholds). Never blindly append over budget; redact secrets/PII/machine-local home paths, and avoid stale names (use `CLAUDE.local.md`, never `.Codex.local.md`).
   4. **Diff transparency:** Include the exact instruction diff in Phase 8.
 - **Mandatory proposal-first gate:** For **unattended/waived runs**, skill edits, global rules, new rule files, or broad policy changes, **do not edit any file** — emit numbered proposals (`[1]`, `[2]`, ...) in Phase 8 (or `learning_proposal.md` in the artifact dir) and wait for Master's explicit approval.
 

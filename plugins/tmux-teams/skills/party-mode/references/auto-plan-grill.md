@@ -15,8 +15,9 @@ Load this reference during Phases 1–3.5 of `party-auto`. Core contracts and ro
 
 1. Invoke `sqthink` skill for structured planning (or apply `sqthink`-style structured reasoning inline).
 2. Record the simpler-path gate result in `intent_gate`.
-3. Run the mandatory **3-model plan review** before Phase 3 via:
+3. Run the mandatory **3-model plan review** before Phase 3 with the runner-owned expected stage bound:
    ```bash
+   REVIEW_GATE_EXPECTED_STAGE=before_worker_dispatch \
    node <party-mode>/scripts/review-gate.mjs <static-packet.json> <absolute-target-repository> > <review-report.json>
    ```
    - Capture `<absolute-target-repository>` independently; never put `target_repo` inside the packet.

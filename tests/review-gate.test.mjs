@@ -2221,8 +2221,8 @@ test('runReviewGate falls back AGY from Neon to gemini-4-hydrogen-xhigh when agy
   assert.equal(agyLane?.modelFallback?.role, 'thinker')
 })
 
-test('runAcpReview injects stage-specific round-table framing and post-execution priors, and rejects mismatched scopes before spawn', async () => {
-  const capturePrompt = async (extraPacket) => {
+test('runAcpReview injects stage-specific round-table framing and post-execution priors, binds expectedStage, and rejects mismatched scopes before spawn', async () => {
+  const capturePrompt = async (extraPacket, extraOptions = {}) => {
     const capturedChunks = []
     const out = await runAcpReview({
       profile: profile('oc'),
@@ -2230,6 +2230,7 @@ test('runAcpReview injects stage-specific round-table framing and post-execution
       packet: { ...packet(), ...extraPacket },
       timeoutMs: 3_000,
       env: { MOCK_REVIEW_BEHAVIOUR: 'ok', MOCK_REVIEW_MODEL: 'oc-review-model' },
+      ...extraOptions,
       spawn: (cmd, args, opts) => {
         const child = realSpawn(cmd, args, opts)
         const origWrite = child.stdin.write.bind(child.stdin)
@@ -2254,18 +2255,19 @@ test('runAcpReview injects stage-specific round-table framing and post-execution
   const legacyPrompt = await capturePrompt({})
   assert.match(legacyPrompt, /Think as a bmad-party-mode round-table: 3-5 named voices with distinct expertise/)
 
-  const planPrompt = await capturePrompt({
+  const planScope = {
     review_gate: {
       review_scope: {
         schema: 'tmux-teams.pre-dispatch-plan-review.v1',
         stage: 'before_worker_dispatch',
       },
     },
-  })
+  }
+  const planPrompt = await capturePrompt(planScope, { expectedStage: 'before_worker_dispatch' })
   assert.match(planPrompt, /Think as a bmad-party-mode anti-consensus plan-critique round-table:/)
   assert.match(planPrompt, /PRE-DISPATCH PLAN-QUALITY review/)
 
-  const completionPrompt = await capturePrompt({
+  const completionScope = {
     verbatim_intent: 'Fix login redirect without dropping CSRF check',
     deleted: [{ location: 'src/auth.mjs:12', removed: 'verifyCsrf(req)' }],
     review_gate: {
@@ -2274,7 +2276,8 @@ test('runAcpReview injects stage-specific round-table framing and post-execution
         stage: 'after_execution',
       },
     },
-  })
+  }
+  const completionPrompt = await capturePrompt(completionScope, { expectedStage: 'after_execution' })
   assert.match(completionPrompt, /Think as a bmad-party-mode adversarial code-review round-table:/)
   assert.match(completionPrompt, /POST-EXECUTION COMPLETION review/)
   assert.match(completionPrompt, /Evaluate ONLY the bytes supplied in this packet; do not inspect the repository or invoke any tool/)
@@ -2283,20 +2286,48 @@ test('runAcpReview injects stage-specific round-table framing and post-execution
   assert.match(completionPrompt, /Intent-alignment prior:/)
 
   let spawned = false
-  for (const badScope of [
-    { schema: 'tmux-teams.post-execution-completion-review.v1', stage: 'before_worker_dispatch' },
-    { schema: 'tmux-teams.unknown-scope.v1', stage: 'after_execution' },
+  for (const [badPacket, opts, pattern] of [
+    [{ ...packet(), review_gate: { review_scope: { schema: 'tmux-teams.post-execution-completion-review.v1', stage: 'before_worker_dispatch' } } }, {}, /review scope contract is malformed/],
+    [{ ...packet(), review_gate: { review_scope: { schema: 'tmux-teams.unknown-scope.v1', stage: 'after_execution' } } }, {}, /review scope contract is malformed/],
+    [{ ...packet(), ...planScope }, { expectedStage: 'after_execution' }, /review scope stage does not match runner expected stage/],
+    [packet(), { expectedStage: 'after_execution' }, /review scope stage does not match runner expected stage/],
+    [{ ...packet(), ...completionScope }, { expectedStage: 'invalid_stage' }, /expected review stage is invalid/],
   ]) {
     await assert.rejects(runAcpReview({
       profile: profile('oc'),
       lane: 'oc',
-      packet: { ...packet(), review_gate: { review_scope: badScope } },
+      packet: badPacket,
       timeoutMs: null,
+      ...opts,
       spawn: () => {
         spawned = true
         throw new Error('must not spawn')
       },
-    }), error => error.code === 'input' && /review scope contract is malformed/.test(error.message))
+    }), error => error.code === 'input' && pattern.test(error.message))
   }
-  assert.equal(spawned, false, 'malformed or cross-mismatched review_scope must fail before spawn')
+  assert.equal(spawned, false, 'malformed, mismatched, or stage-violating review_scope must fail before spawn')
+
+  let gateLaunched = false
+  await assert.rejects(runReviewGate({ ...packet(), ...planScope }, {
+    profiles: REVIEW_PROFILES,
+    expectedStage: 'after_execution',
+    runAcpReview: async () => {
+      gateLaunched = true
+      throw new Error('must not launch lanes')
+    },
+  }), error => error.code === 'input' && /review scope stage does not match runner expected stage/.test(error.message))
+  assert.equal(gateLaunched, false, 'runReviewGate must enforce expectedStage before launching any lane')
+
+  const seenExpectedStages = []
+  const completionGatePacket = { ...packet(), ...completionScope }
+  const gatePass = await runReviewGate(completionGatePacket, {
+    profiles: REVIEW_PROFILES,
+    expectedStage: 'after_execution',
+    runAcpReview: async ({ profile: prof, expectedStage }) => {
+      seenExpectedStages.push(expectedStage)
+      return runnerResult(prof, completionGatePacket)
+    },
+  })
+  assert.equal(gatePass.ok, true)
+  assert.deepEqual(seenExpectedStages, ['after_execution', 'after_execution', 'after_execution'])
 })
