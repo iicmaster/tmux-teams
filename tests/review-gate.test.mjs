@@ -2292,6 +2292,7 @@ test('runAcpReview injects stage-specific round-table framing and post-execution
     [{ ...packet(), ...planScope }, { expectedStage: 'after_execution' }, /review scope stage does not match runner expected stage/],
     [packet(), { expectedStage: 'after_execution' }, /review scope stage does not match runner expected stage/],
     [{ ...packet(), ...completionScope }, { expectedStage: 'invalid_stage' }, /expected review stage is invalid/],
+    [{ ...packet(), ...completionScope }, { expectedStage: null }, /expected review stage is invalid/],
   ]) {
     await assert.rejects(runAcpReview({
       profile: profile('oc'),
@@ -2308,14 +2309,19 @@ test('runAcpReview injects stage-specific round-table framing and post-execution
   assert.equal(spawned, false, 'malformed, mismatched, or stage-violating review_scope must fail before spawn')
 
   let gateLaunched = false
-  await assert.rejects(runReviewGate({ ...packet(), ...planScope }, {
-    profiles: REVIEW_PROFILES,
-    expectedStage: 'after_execution',
-    runAcpReview: async () => {
-      gateLaunched = true
-      throw new Error('must not launch lanes')
-    },
-  }), error => error.code === 'input' && /review scope stage does not match runner expected stage/.test(error.message))
+  for (const [gatePacket, opts, pattern] of [
+    [{ ...packet(), ...planScope }, { expectedStage: 'after_execution' }, /review scope stage does not match runner expected stage/],
+    [{ ...packet(), ...completionScope }, { expectedStage: null }, /expected review stage is invalid/],
+  ]) {
+    await assert.rejects(runReviewGate(gatePacket, {
+      profiles: REVIEW_PROFILES,
+      ...opts,
+      runAcpReview: async () => {
+        gateLaunched = true
+        throw new Error('must not launch lanes')
+      },
+    }), error => error.code === 'input' && pattern.test(error.message))
+  }
   assert.equal(gateLaunched, false, 'runReviewGate must enforce expectedStage before launching any lane')
 
   const seenExpectedStages = []
@@ -2330,4 +2336,42 @@ test('runAcpReview injects stage-specific round-table framing and post-execution
   })
   assert.equal(gatePass.ok, true)
   assert.deepEqual(seenExpectedStages, ['after_execution', 'after_execution', 'after_execution'])
+
+  const prevEnvStage = process.env.REVIEW_GATE_EXPECTED_STAGE
+  process.env.REVIEW_GATE_EXPECTED_STAGE = 'after_execution'
+  try {
+    let envLaunched = false
+    await assert.rejects(runReviewGate({ ...packet(), ...planScope }, {
+      profiles: REVIEW_PROFILES,
+      runAcpReview: async () => {
+        envLaunched = true
+        throw new Error('must not launch lanes')
+      },
+    }), error => error.code === 'input' && /review scope stage does not match runner expected stage/.test(error.message))
+    assert.equal(envLaunched, false)
+
+    await assert.rejects(runReviewGate(completionGatePacket, {
+      profiles: REVIEW_PROFILES,
+      expectedStage: null,
+      runAcpReview: async () => {
+        envLaunched = true
+        throw new Error('must not launch lanes')
+      },
+    }), error => error.code === 'input' && /expected review stage is invalid/.test(error.message))
+    assert.equal(envLaunched, false)
+
+    const envStages = []
+    const envPass = await runReviewGate(completionGatePacket, {
+      profiles: REVIEW_PROFILES,
+      runAcpReview: async ({ profile: prof, expectedStage }) => {
+        envStages.push(expectedStage)
+        return runnerResult(prof, completionGatePacket)
+      },
+    })
+    assert.equal(envPass.ok, true)
+    assert.deepEqual(envStages, ['after_execution', 'after_execution', 'after_execution'])
+  } finally {
+    if (prevEnvStage === undefined) delete process.env.REVIEW_GATE_EXPECTED_STAGE
+    else process.env.REVIEW_GATE_EXPECTED_STAGE = prevEnvStage
+  }
 })

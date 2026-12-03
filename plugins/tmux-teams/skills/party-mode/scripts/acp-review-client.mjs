@@ -195,7 +195,7 @@ function runnerOwnedCoverageInstructions(packet) {
 export const VALID_REVIEW_STAGES = new Set(['before_worker_dispatch', 'after_execution'])
 
 function runnerOwnedReviewScopeInstructions(packet, expectedStage) {
-  if (expectedStage !== undefined && expectedStage !== null && !VALID_REVIEW_STAGES.has(expectedStage)) {
+  if (expectedStage !== undefined && !VALID_REVIEW_STAGES.has(expectedStage)) {
     throw new ReviewTransportError(
       'input',
       'expected review stage is invalid',
@@ -203,7 +203,7 @@ function runnerOwnedReviewScopeInstructions(packet, expectedStage) {
   }
   const scope = packet?.review_gate?.review_scope
   if (scope === undefined) {
-    if (expectedStage !== undefined && expectedStage !== null) {
+    if (expectedStage !== undefined) {
       throw new ReviewTransportError(
         'input',
         'review scope stage does not match runner expected stage',
@@ -248,7 +248,7 @@ function runnerOwnedReviewScopeInstructions(packet, expectedStage) {
       'review scope contract is malformed',
     )
   }
-  if (expectedStage !== undefined && expectedStage !== null && scope.stage !== expectedStage) {
+  if (expectedStage !== undefined && scope.stage !== expectedStage) {
     throw new ReviewTransportError(
       'input',
       'review scope stage does not match runner expected stage',

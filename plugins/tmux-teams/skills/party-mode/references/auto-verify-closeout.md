@@ -80,17 +80,19 @@ Retain the machine floor: **2-of-3 matching findings are `mustFix`** (`<party-mo
 
 **Scope Authority rule:** Never classify a finding as out-of-scope (`defer`/`reject`) merely because the Phase 2 plan or current diff omitted it. Scope authority belongs solely to `intent_gate.verbatim_intent`, `intent_gate.boundaries`, and `grill_ledger`.
 
-### 5. D3-A Dirty-Tree-Safe Rollback & Unattended Safe-HALT
+### 5. D3-A Safe Rollback & Unattended Safe-HALT
 
 When `bad_spec` rollback or unattended (`grill` waived) `intent_gap` triggers:
 
-1. Build an agent-only `.patch` covering tracked agent edits (`git diff HEAD -- <attributed-paths>` plus `git diff --no-index /dev/null <new-untracked-path>` for newly created files — never `git add`). Save the `.patch` in a scratch/artifact directory outside tracked repo paths.
-2. Enforce strict byte-level ownership before any revert:
-   - **Auto-revert allowed ONLY** when running inside an isolated attempt worktree, OR when byte-level postimage verification proves a pre-execution-clean tracked file's current bytes match the exact agent-produced postimage (or an untracked file is absent from `pre_exec_untracked` and matches agent-created output), ruling out concurrent user edits.
-   - **Pre-execution dirty files (`pre_exec_dirty`), concurrent user edits, or uncertain/drifted postimage attribution:** **NEVER auto-revert.** Leave those files untouched and **HALT `blocked`** reporting:
-     - the `.patch` file path,
-     - the exact list of un-reverted / uncertain / overlapping files, and
-     - the unresolved `intent_gap` questions or `bad_spec` blocker.
+1. **Isolated attempt worktree vs. shared worktree:**
+   - **Auto-revert allowed ONLY** inside an **isolated attempt worktree** created specifically for the attempt (where no user edits share the checkout).
+   - **In any shared worktree** (the default `party-auto` checkout): **NEVER auto-revert** any tracked or untracked file (a byte check in a shared checkout cannot rule out a concurrent user edit between check and revert).
+2. Capture a diff `.patch` (`git diff HEAD -- <touched-paths>` plus `git diff --no-index /dev/null <new-untracked-path>` for newly created files — never `git add`) and save it in a scratch/artifact directory outside tracked repo paths.
+   - Label the `.patch` honestly: if any touched file was in `pre_exec_dirty` (approved by Master in Phase 4), note explicitly that the diff from `HEAD` contains pre-existing user hunks mixed with agent changes rather than calling it strictly agent-only.
+3. In a shared worktree (or whenever any rollback precondition is uncertain), leave all files untouched and **HALT `blocked`** reporting:
+   - the `.patch` file path (and whether any `pre_exec_dirty` files are mixed into it),
+   - the exact list of un-reverted touched files, and
+   - the unresolved `intent_gap` questions or `bad_spec` blocker.
 
 ### Targeted Skill Sync Contract
 

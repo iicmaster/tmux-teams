@@ -1403,9 +1403,10 @@ test('party-mode slimming preserves core contracts, phase references, D2-B/D3-A 
   assert.match(closeoutRef, /Mandatory proposal-first gate/i, 'auto-verify-closeout.md must require proposal-first gate for unattended/skills/global')
   assert.match(closeoutRef, /Never[\s\S]*trigger[\s\S]*merely because `HANDOFF\.md` exists/i,
     'auto-verify-closeout.md must keep handoff conditional on real residue')
-  assert.match(closeoutRef, /isolated attempt worktree[\s\S]*byte-level postimage verification/i,
-    'auto-verify-closeout.md must require worktree isolation or byte-level postimage verification before auto-revert')
-  assert.match(closeoutRef, /NEVER auto-revert/, 'auto-verify-closeout.md must refuse auto-revert on pre-existing dirty or uncertain files')
+  assert.match(closeoutRef, /Auto-revert allowed ONLY[\s\S]*isolated attempt worktree/i,
+    'auto-verify-closeout.md must restrict auto-revert strictly to isolated attempt worktrees')
+  assert.match(closeoutRef, /In any shared worktree[\s\S]*NEVER auto-revert/i,
+    'auto-verify-closeout.md must refuse auto-revert in shared worktrees')
 
   const checks = readText(join(PLUGIN, 'skills/party-mode/references/regression-checks.md'))
   assert.doesNotMatch(checks, /qwen3\.8-max-preview|zai\/glm-5\.2/,

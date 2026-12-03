@@ -466,10 +466,10 @@ export async function runReviewGate(packet, {
   const expectedStage = optionExpectedStage !== undefined
     ? optionExpectedStage
     : (process.env.REVIEW_GATE_EXPECTED_STAGE || undefined)
-  if (expectedStage !== undefined && expectedStage !== null && !VALID_REVIEW_STAGES.has(expectedStage)) {
+  if (expectedStage !== undefined && !VALID_REVIEW_STAGES.has(expectedStage)) {
     throw new ReviewTransportError('input', 'expected review stage is invalid')
   }
-  if (expectedStage !== undefined && expectedStage !== null &&
+  if (expectedStage !== undefined &&
       packet?.review_gate?.review_scope?.stage !== expectedStage) {
     throw new ReviewTransportError('input', 'review scope stage does not match runner expected stage')
   }
