@@ -1924,6 +1924,59 @@ test('the AGY seat the caller asked for is the seat dispatched, and an ambient r
     'an ambient ACP_EXPECT_REASONING_EFFORT reached the AGY lane, and every resume rebuilt from this record')
 })
 
+test('the documented AGY command dispatches Antigravity-hosted Claude Opus and Sonnet seats cleanly', (t) => {
+  if (process.platform === 'win32') return t.skip('POSIX shell')
+  const block = readFileSync(join(SKILLS, 'agy-advisor', 'SKILL.md'), 'utf8')
+    .split('```bash').slice(1).map((b) => b.split('```')[0])
+    .find((b) => /acp-dispatch\.mjs[\s\\]+\n?\s*agy </.test(b))
+  assert.ok(block, 'agy-advisor documents no fresh-dispatch block')
+
+  for (const [taskId, seat] of [
+    ['opus-doc', 'claude-opus-5-5-high'],
+    ['sonnet-doc', 'claude-sonnet-5-5-medium'],
+  ]) {
+    const cwd = tempDir(`acp-agy-${taskId}-`)
+    const home = tempDir(`acp-agy-${taskId}-home-`)
+    mkdirSync(join(home, '.local', 'bin'), { recursive: true })
+    writeFileSync(join(home, '.local', 'bin', 'agy'), '#!/bin/sh\nexit 0\n')
+    chmodSync(join(home, '.local', 'bin', 'agy'), 0o755)
+    writeFileSync(join(cwd, 'brief.md'), 'do the thing\n')
+
+    const script = block
+      .replaceAll('<plugin-root>', join(SKILLS, '..'))
+      .replaceAll('<model>', seat)
+      .replace(/agy <cwd> <task-id> <brief-file> \[stall-sec\]/,
+        `agy ${cwd} ${taskId} ${join(cwd, 'brief.md')} 120`)
+    assert.doesNotMatch(script, /<model>|<plugin-root>|<cwd>|<task-id>/,
+      'a placeholder survived substitution, so this ran something other than the documented command')
+    writeFileSync(join(cwd, 'run.sh'), script)
+
+    const run = spawnSync('bash', [join(cwd, 'run.sh')], {
+      cwd, encoding: 'utf8', timeout: 90000,
+      env: {
+        ...laneEnv(),
+        HOME: home,
+        ACP_REASONING_EFFORT: 'ambient-effort',
+        ACP_EXPECT_REASONING_EFFORT: 'ambient-effort',
+      },
+    })
+    const routingFile = join(cwd, '.tmux-teams', 'dispatch-routing', `${taskId}.json`)
+    assert.ok(existsSync(routingFile),
+      `the documented AGY command never dispatched ${seat}:\n${run.stdout}${run.stderr}`)
+    const routing = JSON.parse(readFileSync(routingFile, 'utf8'))
+
+    assert.equal(routing.worker, 'agy')
+    assert.equal(routing.env.ACP_MODEL, seat,
+      `the documented command requested ${routing.env.ACP_MODEL} instead of ${seat}`)
+    assert.equal(routing.env.ACP_EXPECT_MODEL, seat,
+      `the documented command expected ${routing.env.ACP_EXPECT_MODEL} instead of ${seat}`)
+    assert.equal(routing.env.ACP_REASONING_EFFORT, undefined,
+      'an ambient ACP_REASONING_EFFORT reached the AGY lane')
+    assert.equal(routing.env.ACP_EXPECT_REASONING_EFFORT, undefined,
+      'an ambient ACP_EXPECT_REASONING_EFFORT reached the AGY lane')
+  }
+})
+
 test('a hostile PARENT directory redirects no read, and a missing pid leaf is not proof of quiet', () => {
   // BLOCKER 1, REPRODUCED by a panel lane AFTER the leaf check went in:
   // `lstat` on the final component says nothing about `.tmux-teams` or

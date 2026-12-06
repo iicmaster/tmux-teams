@@ -477,6 +477,10 @@ would silently drop the run onto Carbon Medium:
   `gemini-3.8-flash-{low,medium,high}`; `agy` 1.5.12 adds
   `gemini-4-neon-{low,medium,high,xhigh}` and `gemini-pro-orchestrator-neon`
   (Gemini 3.1 variants remain prohibited).
+- Supported Antigravity-hosted Claude options for explicit `$agy-advisor` calls:
+  `claude-opus-5-5-{low,medium,high}` and `claude-sonnet-5-5-{low,medium,high}`
+  (never used as default or fallback; belongs to the Claude/Anthropic family,
+  not Gemini).
 
 ```bash
 AGY_BIN="$(command -v agy || echo "$HOME/.local/bin/agy")"
