@@ -75,6 +75,12 @@ test('fallbackSeat returns null for every seat and non-string input after shared
     'gemini-3.8-flash-low',
     'gemini-3.1-pro-high',
     'claude-opus-5-5',
+    'claude-opus-5-5-high',
+    'claude-opus-5-5-medium',
+    'claude-opus-5-5-low',
+    'claude-sonnet-5-5-high',
+    'claude-sonnet-5-5-medium',
+    'claude-sonnet-5-5-low',
     'gpt-oss-120b',
     // Non-string input & inherited-key trap (`constructor`).
     'constructor',
