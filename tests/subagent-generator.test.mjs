@@ -1,0 +1,223 @@
+// subagent-generator.test.mjs — tests for 5-harness BMAD subagent generation,
+// idempotent self-upgrade hash checks, default workflow.json generation, and bootstrap CLI.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+import {
+  generateDefaultWorkflow,
+  generateSubagents,
+  inspectManagedFile,
+} from '../plugins/tmux-teams/skills/tmux-teams-setup/scripts/subagent-generator.mjs'
+import { main as setupMain } from '../plugins/tmux-teams/skills/tmux-teams-setup/scripts/tmux-teams-setup.mjs'
+import { validateAgentWorkflow } from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-workflow.mjs'
+
+const SETUP_CLI = resolve('plugins/tmux-teams/skills/tmux-teams-setup/scripts/tmux-teams-setup.mjs')
+
+function withTempDir(prefix, fn) {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  try {
+    return fn(dir)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('generates valid files for all 5 harnesses with YAML line-1 ---, OpenCode boolean tools, Codex TOML, and AGY skill path', () => {
+  withTempDir('subgen-5h-', (root) => {
+    const repo = join(root, 'repo')
+    const home = join(root, 'home')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(home, { recursive: true })
+
+    // Pre-existing bmad-method skill on AGY should be skipped (not overwritten)
+    const existingAgySkill = join(repo, '.agents', 'skills', 'bmad-agent-analyst', 'SKILL.md')
+    mkdirSync(join(repo, '.agents', 'skills', 'bmad-agent-analyst'), { recursive: true })
+    writeFileSync(existingAgySkill, '---\nname: bmad-agent-analyst\n---\nuser bmad-method skill\n', 'utf8')
+
+    const res = generateSubagents({
+      projectRoot: repo,
+      scope: 'project',
+      roster: 'core',
+      harnesses: ['claude', 'zcode', 'codex', 'opencode', 'agy'],
+      dryRun: false,
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+    })
+    assert.equal(res.ok, true)
+    assert.equal(res.actions.length, 35) // 7 core * 5 harnesses
+
+    // Claude: line 1 MUST be --- and marker AFTER closing ---
+    const claudeAnalyst = readFileSync(join(repo, '.claude', 'agents', 'bmad-analyst.md'), 'utf8')
+    assert.ok(claudeAnalyst.startsWith('---\n'), 'Claude YAML frontmatter must start on line 1')
+    assert.match(claudeAnalyst, /---\n<!-- managed-by: tmux-teams-setup; template_version: 1; body_sha256: [a-f0-9]{64} -->/)
+
+    // ZCode: line 1 --- and YAML list tools
+    const zcodeDev = readFileSync(join(repo, '.zcode', 'agents', 'bmad-dev.md'), 'utf8')
+    assert.ok(zcodeDev.startsWith('---\n'))
+    assert.match(zcodeDev, /tools:\n  - Skill\n  - Read\n  - Write/)
+
+    // OpenCode: tools as boolean map (read-only vs write)
+    const ocAnalyst = readFileSync(join(repo, '.opencode', 'agents', 'bmad-analyst.md'), 'utf8')
+    assert.ok(ocAnalyst.startsWith('---\n'))
+    assert.match(ocAnalyst, /tools:\n  write: false\n  edit: false\n  bash: true/)
+    const ocDev = readFileSync(join(repo, '.opencode', 'agents', 'bmad-dev.md'), 'utf8')
+    assert.match(ocDev, /tools:\n  write: true\n  edit: true\n  bash: true/)
+
+    // Codex: TOML marker + literal multiline string
+    const codexDev = readFileSync(join(repo, '.codex', 'agents', 'bmad-dev.toml'), 'utf8')
+    assert.ok(codexDev.startsWith('# managed-by: tmux-teams-setup;'))
+    assert.match(codexDev, /description = "/)
+    assert.match(codexDev, /developer_instructions = '''\n/)
+    assert.equal(inspectManagedFile(codexDev, 'toml').managed, true)
+
+    // AGY: skill-based persona path & existing unmanaged skill preserved
+    assert.equal(readFileSync(existingAgySkill, 'utf8'), '---\nname: bmad-agent-analyst\n---\nuser bmad-method skill\n')
+    const agyDev = readFileSync(join(repo, '.agents', 'skills', 'bmad-agent-dev', 'SKILL.md'), 'utf8')
+    assert.ok(agyDev.startsWith('---\nname: bmad-agent-dev\n'))
+    assert.match(agyDev, /Skill-Based Persona/)
+
+    // Global scope writes AGY to ~/.agents/skills/ (not ~/.gemini/config/skills/)
+    const globalRes = generateSubagents({
+      projectRoot: repo,
+      scope: 'global',
+      roster: 'core',
+      harnesses: ['agy'],
+      dryRun: false,
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+    })
+    assert.equal(globalRes.ok, true)
+    assert.equal(existsSync(join(home, '.agents', 'skills', 'bmad-agent-dev', 'SKILL.md')), true)
+  })
+})
+
+test('self-upgrade hash upgrades untouched v1 managed files to v2, preserves user edits, and overwrites on --force', () => {
+  withTempDir('subgen-upgrade-', (root) => {
+    const repo = join(root, 'repo')
+    mkdirSync(repo, { recursive: true })
+
+    // Generate v1
+    generateSubagents({
+      projectRoot: repo,
+      scope: 'project',
+      roster: 'core',
+      harnesses: ['claude'],
+      dryRun: false,
+      templateVersion: 1,
+    })
+
+    // User edits bmad-analyst.md
+    const analystPath = join(repo, '.claude', 'agents', 'bmad-analyst.md')
+    writeFileSync(analystPath, `${readFileSync(analystPath, 'utf8')}\nCustom user note.\n`, 'utf8')
+
+    // Upgrade to v2 without --force: bmad-dev upgrades, bmad-analyst skipped
+    const v2 = generateSubagents({
+      projectRoot: repo,
+      scope: 'project',
+      roster: 'core',
+      harnesses: ['claude'],
+      dryRun: false,
+      templateVersion: 2,
+    })
+    const analystAction = v2.actions.find((a) => a.agent === 'bmad-analyst')
+    const devAction = v2.actions.find((a) => a.agent === 'bmad-dev')
+    assert.equal(analystAction.action, 'skip_user_modified')
+    assert.equal(devAction.action, 'upgrade')
+    assert.match(readFileSync(analystPath, 'utf8'), /Custom user note/)
+    assert.match(readFileSync(join(repo, '.claude', 'agents', 'bmad-dev.md'), 'utf8'), /template_version: 2/)
+
+    // --force overwrites user edit
+    const forced = generateSubagents({
+      projectRoot: repo,
+      scope: 'project',
+      roster: 'core',
+      harnesses: ['claude'],
+      dryRun: false,
+      force: true,
+      templateVersion: 2,
+    })
+    assert.equal(forced.actions.find((a) => a.agent === 'bmad-analyst').action, 'overwrite_forced')
+    assert.doesNotMatch(readFileSync(analystPath, 'utf8'), /Custom user note/)
+  })
+})
+
+test('generateDefaultWorkflow writes valid workflow.json, probes lanes without silent downgrade, and never touches graph.json', () => {
+  withTempDir('subgen-wf-', (root) => {
+    const repo = join(root, 'my repo')
+    mkdirSync(join(repo, '.tmux-teams'), { recursive: true })
+    const legacyGraph = join(repo, '.tmux-teams', 'graph.json')
+    writeFileSync(legacyGraph, '{"legacy":"team-mode"}\n', 'utf8')
+
+    // Machine with only opencode available -> sets needsConfig + reviewGateHint, no silent strict downgrade
+    const res = generateDefaultWorkflow({
+      projectRoot: repo,
+      dryRun: false,
+      probeLanes: () => ({
+        lanes: [
+          { lane: 'agy', available: false },
+          { lane: 'claude', available: false },
+          { lane: 'codex', available: false },
+          { lane: 'opencode', available: true },
+        ],
+      }),
+    })
+    assert.equal(res.ok, true)
+    assert.equal(res.action, 'create')
+    assert.equal(res.hasTeamGraph, true)
+    assert.equal(res.needsConfig, true)
+    assert.match(res.reviewGateHint, /REVIEW_GATE_MODE=opencode-free/)
+    assert.equal(readFileSync(legacyGraph, 'utf8'), '{"legacy":"team-mode"}\n')
+
+    const parsedWf = JSON.parse(readFileSync(join(repo, '.tmux-teams', 'workflow.json'), 'utf8'))
+    assert.equal(validateAgentWorkflow(parsedWf).ok, true)
+
+    // Re-run without --force skips existing workflow.json; --force writes .bak
+    const skipRes = generateDefaultWorkflow({ projectRoot: repo, dryRun: false, probeLanes: () => ({ lanes: [] }) })
+    assert.equal(skipRes.action, 'skip_existing')
+
+    const forceRes = generateDefaultWorkflow({ projectRoot: repo, dryRun: false, force: true, probeLanes: () => ({ lanes: [] }) })
+    assert.equal(forceRes.action, 'overwrite_forced')
+    assert.equal(existsSync(join(repo, '.tmux-teams', 'workflow.json.bak')), true)
+  })
+})
+
+test('tmux-teams-setup bootstrap CLI runs dry-run by default and applies on --yes', () => {
+  withTempDir('subgen-cli-', (root) => {
+    const repo = join(root, 'app space')
+    const home = join(root, 'home')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(join(home, '.claude'), { recursive: true })
+
+    // Dry-run via main()
+    const logs = []
+    const codeDry = setupMain(
+      ['bootstrap', '--project-root', repo, '--harness', 'claude', '--json'],
+      {
+        env: { ...process.env, HOME: home, USERPROFILE: home },
+        out: (line) => logs.push(line),
+        err: () => {},
+        probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+      },
+    )
+    assert.equal(codeDry, 0)
+    const dryPayload = JSON.parse(logs.join('\n'))
+    assert.equal(dryPayload.dryRun, true)
+    assert.equal(existsSync(join(repo, '.tmux-teams', 'workflow.json')), false)
+
+    // Real CLI spawn with --yes
+    const cliRes = spawnSync(
+      process.execPath,
+      [SETUP_CLI, 'bootstrap', '--yes', '--project-root', repo, '--harness', 'claude', '--json'],
+      {
+        cwd: repo,
+        env: { ...process.env, HOME: home, USERPROFILE: home },
+        encoding: 'utf8',
+      },
+    )
+    assert.equal(cliRes.status, 0, cliRes.stderr)
+    assert.equal(existsSync(join(repo, '.claude', 'agents', 'bmad-dev.md')), true)
+    assert.equal(existsSync(join(repo, '.tmux-teams', 'workflow.json')), true)
+  })
+})

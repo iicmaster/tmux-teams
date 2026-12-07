@@ -45,6 +45,13 @@ node <skill-root>/scripts/tmux-teams-setup.mjs install --yes --with-profile --pr
 
 # 4. Inspect bundled version vs ~/.claude, ~/.codex, ~/.zcode, ~/.gemini caches
 node <skill-root>/scripts/tmux-teams-setup.mjs plugin-status --json
+
+# 5. Generate BMAD subagents (5 harnesses: claude, zcode, codex, opencode, agy) + default workflow.json
+#    Default: --scope project --roster core --harness auto --dry-run
+node <skill-root>/scripts/tmux-teams-setup.mjs bootstrap --project-root <repo>
+node <skill-root>/scripts/tmux-teams-setup.mjs bootstrap --yes --project-root <repo>
+node <skill-root>/scripts/tmux-teams-setup.mjs setup-agents --yes --scope project --roster core --harness auto --project-root <repo>
+node <skill-root>/scripts/tmux-teams-setup.mjs setup-workflow --yes --project-root <repo>
 ```
 
 If `--dry-run` and `--yes` are passed together, `--dry-run` always wins.

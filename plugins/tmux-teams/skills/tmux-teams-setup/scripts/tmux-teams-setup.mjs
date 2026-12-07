@@ -21,6 +21,7 @@ import { buildSafePythonEnv, parsePythonVersion } from '../../tmux-teams/scripts
 import { pluginReadiness } from '../../party-mode/scripts/lane-readiness.mjs'
 import { buildProfileEnv, executablePath } from '../../party-mode/scripts/review-profiles.mjs'
 import { resolveExecutableSync } from '../../party-mode/scripts/acp-review-client.mjs'
+import { generateDefaultWorkflow, generateSubagents } from './subagent-generator.mjs'
 
 export const BMAD_METHOD_SPEC = 'bmad-method@6.12.4'
 export const OPENCODE_SPEC = OPENCODE_PACKAGE_SPEC
@@ -1026,6 +1027,11 @@ function parseCliArgs(argv) {
     allowProjectParty: false,
     projectRoot: process.cwd(),
     profileOut: null,
+    scope: 'project',
+    roster: 'core',
+    harness: 'auto',
+    force: false,
+    reviewGateMode: null,
     help: false,
   }
   while (args.length > 0) {
@@ -1036,11 +1042,16 @@ function parseCliArgs(argv) {
     else if (token === '--yes' || token === '-y') opts.yes = true
     else if (token === '--with-profile') opts.withProfile = true
     else if (token === '--allow-project-party') opts.allowProjectParty = true
-    else if (token === '--project-root' || token === '--profile-out') {
+    else if (token === '--force') opts.force = true
+    else if (token === '--project-root' || token === '--profile-out' || token === '--scope' || token === '--roster' || token === '--harness' || token === '--review-gate-mode') {
       const value = args.shift()
       if (typeof value !== 'string' || !value || value.startsWith('-')) return { error: `missing value for ${token}` }
       if (token === '--project-root') opts.projectRoot = value
-      else opts.profileOut = value
+      else if (token === '--profile-out') opts.profileOut = value
+      else if (token === '--scope') opts.scope = value
+      else if (token === '--roster') opts.roster = value
+      else if (token === '--harness') opts.harness = value
+      else opts.reviewGateMode = value
     } else {
       return { error: `unknown option: ${token}` }
     }
@@ -1079,10 +1090,11 @@ export function main(argv, {
   run = spawnSync,
   copyDir = cpSync,
   inspectCache = inspectOpencodeCache,
+  probeLanes = null,
   pluginRoot = PLUGIN_ROOT,
 } = {}) {
   const parsed = parseCliArgs(argv)
-  const usage = 'usage: node tmux-teams-setup.mjs [check|install|plugin-status] [--json] [--dry-run] [--yes] [--with-profile] [--project-root <dir>]'
+  const usage = 'usage: node tmux-teams-setup.mjs [check|install|plugin-status|setup-agents|setup-workflow|bootstrap] [--json] [--dry-run] [--yes] [--with-profile] [--scope project|global] [--roster core|full] [--harness auto|claude,zcode,codex,opencode,agy] [--force] [--project-root <dir>]'
   if (parsed.error) {
     err(parsed.error)
     err(usage)
@@ -1155,6 +1167,77 @@ export function main(argv, {
       out(`tmux-teams-setup install FAILED (code: ${result.code}${result.failedStep ? `, step: ${result.failedStep}` : ''}; applied: ${result.applied.join(', ') || 'none'})`)
     }
     return result.ok ? 0 : 2
+  }
+  if (parsed.cmd === 'setup-agents' || parsed.cmd === 'setup-workflow' || parsed.cmd === 'bootstrap') {
+    if (isUnsafeProjectRoot(parsed.projectRoot, { env, pluginRoot })) {
+      const failure = { ok: false, code: 'unsafe_project_root', message: SETUP_PROBLEMS.unsafe_project_root }
+      out(parsed.json ? JSON.stringify(failure, null, 2) : `unsafe_project_root: ${failure.message}`)
+      return 2
+    }
+    const dryRun = parsed.dryRun || !parsed.yes
+    try {
+      if (parsed.cmd === 'setup-agents') {
+        const agents = generateSubagents({
+          projectRoot: parsed.projectRoot,
+          scope: parsed.scope,
+          roster: parsed.roster,
+          harnesses: parsed.harness,
+          dryRun,
+          force: parsed.force,
+          env,
+        })
+        out(parsed.json ? JSON.stringify(agents, null, 2) : `setup-agents (${dryRun ? 'dry-run' : 'applied'}): harnesses=[${agents.harnesses.join(', ')}] actions=${agents.actions.length}`)
+        return 0
+      }
+      if (parsed.cmd === 'setup-workflow') {
+        const workflow = generateDefaultWorkflow({
+          projectRoot: parsed.projectRoot,
+          dryRun,
+          force: parsed.force,
+          probeLanes,
+          reviewGateMode: parsed.reviewGateMode,
+        })
+        out(parsed.json ? JSON.stringify(workflow, null, 2) : `setup-workflow (${dryRun ? 'dry-run' : 'applied'}): action=${workflow.action} needsConfig=${workflow.needsConfig}`)
+        return 0
+      }
+      const report = checkSetup({
+        projectRoot: parsed.projectRoot,
+        env,
+        run,
+        pluginRoot,
+        inspectCache,
+        allowProjectParty: parsed.allowProjectParty,
+        verifyBinary: false,
+      })
+      const agents = generateSubagents({
+        projectRoot: parsed.projectRoot,
+        scope: parsed.scope,
+        roster: parsed.roster,
+        harnesses: parsed.harness,
+        dryRun,
+        force: parsed.force,
+        env,
+      })
+      const workflow = generateDefaultWorkflow({
+        projectRoot: parsed.projectRoot,
+        dryRun,
+        force: parsed.force,
+        probeLanes,
+        reviewGateMode: parsed.reviewGateMode,
+      })
+      const bundle = { ok: true, dryRun, check: report, agents, workflow }
+      out(parsed.json ? JSON.stringify(bundle, null, 2) : [
+        `tmux-teams-setup bootstrap (${dryRun ? 'dry-run' : 'applied'})`,
+        `  harnesses : ${agents.harnesses.join(', ')} (${agents.actions.length} agent files)`,
+        `  workflow  : ${workflow.action} (${workflow.workflowPath})`,
+        ...(workflow.notes.map((n) => `  note      : ${n}`)),
+      ].join('\n'))
+      return 0
+    } catch (error) {
+      if (parsed.json) out(JSON.stringify({ ok: false, reason: error.message }, null, 2))
+      else err(error.message)
+      return 2
+    }
   }
   err(`unknown command: ${parsed.cmd}`)
   err(usage)
