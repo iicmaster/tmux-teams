@@ -2,7 +2,7 @@
 // บวกรูปที่ investment ไม่ใช้แต่ gin รองรับ: Group ซ้อน + Use + Any + Handle + catch-all + fail closed
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { extractGo, ginJoinPaths, ginPathToTemplate, maskGoComments } from '../../plugins/tmux-teams/skills/api-contract/lib/extract-go.mjs';
@@ -170,13 +170,15 @@ test('extractGo: main.go closure + Group ซ้อน + Use + Any + Handle + cat
   assert.ok(patch, 'Group ซ้อนต้อง join prefix');
   assert.deepEqual(patch.middleware.declared, ['authMW()', 'auditMW', 'adminOnly()']);
   assert.equal(patch.handler.kind, 'controller');
-  assert.equal(patch.reasons[0].code, 'handler_not_resolved'); // handlers ไม่ใช่ import ที่รู้จัก
+  // admin ผูกใน block ซ้อน { } → ไม่อยู่ใน whitelist (depth 1) จึง unresolved · handlers ไม่ใช่ import ที่รู้จัก
+  assert.deepEqual(patch.reasons.map((x) => x.code), ['conditional_group_binding', 'conditional_registration', 'handler_not_resolved']);
 
   assert.equal(r['ANY /api/v1/admin/echo'].handler.line, 29);
-  assert.equal(r['ANY /api/v1/admin/echo'].state, 'resolved_static');
+  assert.deepEqual(r['ANY /api/v1/admin/echo'].reasons.map((x) => x.code), ['conditional_group_binding', 'conditional_registration']);
+  assert.equal(r['HEAD /api/v1/ping'].state, 'resolved_static');
   const put = r['PUT /api/v1/admin/files/{filepath}'];
   assert.equal(put.state, 'unresolved');
-  assert.equal(put.reasons[0].code, 'catch_all_param');
+  assert.deepEqual(put.reasons.map((x) => x.code), ['conditional_group_binding', 'conditional_registration', 'catch_all_param']);
   assert.deepEqual(r['HEAD /api/v1/ping'].middleware.declared, ['authMW()', 'auditMW']);
   assert.ok(r['OPTIONS /api/v1/ping']);
 
@@ -258,7 +260,10 @@ test('handler qualified: pkg.Func ไปแพ็กเกจที่ import ·
   const root = miniRepo(t, {
     'main.go': `package main
 
-import "example/other"
+import (
+	"example/other"
+	"github.com/gin-gonic/gin"
+)
 
 func main() {
 	e := gin.New()
@@ -357,6 +362,215 @@ test('repoRoot แบบ relative (".") ได้ path ไฟล์เหมื�
   const rel = files(extractAll('.'));
   assert.deepEqual(rel, files(extractAll(root)));
   assert.ok(rel.includes('main.go') && rel.includes('app/modules/bank/bank.mod.go'), rel.join(','));
+});
+
+// ── luna r2: whitelist — ที่พิสูจน์ไม่ได้ต้อง unresolved พร้อม reason ──
+const GIN = 'import "github.com/gin-gonic/gin"\n';
+const codesOf = (r) => r.reasons.map((x) => x.code);
+
+test('r2: gin.New นับเป็น engine เฉพาะ alias ที่ชี้ gin และไม่ถูก shadow', (t) => {
+  const root = miniRepo(t, {
+    'a.go': `package main
+
+${GIN}
+func serve(gin Factory) {
+	r := gin.New()
+	r.GET("/shadow", h)
+}
+
+func h(c *gin.Context) {}
+`,
+    'b/b.go': `package b
+
+import gin "example/fake"
+
+func serve() {
+	r := gin.New()
+	r.GET("/fake", h)
+}
+
+func h(c int) {}
+`,
+  });
+  const r = byEndpoint(extractGo(root, '.', 'api').routes);
+  assert.deepEqual(codesOf(r['GET /shadow']), ['receiver_origin_unproven']);
+  assert.deepEqual(codesOf(r['GET /fake']), ['receiver_origin_unproven']);
+});
+
+test('r2: call site ของ method จับคู่ receiver type — type อื่นชื่อ method เดียวกันไม่พิสูจน์', (t) => {
+  const root = miniRepo(t, {
+    'main.go': `package main
+
+${GIN}
+type A struct{}
+type B struct{}
+
+func (a *A) Register(r gin.IRouter) {
+	r.GET("/a", h)
+}
+
+func (b *B) Register(r gin.IRouter) {
+	r.GET("/b", h)
+}
+
+func main() {
+	e := gin.New()
+	b := &B{}
+	b.Register(e)
+}
+
+func h(c *gin.Context) {}
+`,
+  });
+  const r = byEndpoint(extractGo(root, '.', 'api').routes);
+  assert.equal(r['GET /b'].state, 'resolved_static');
+  assert.deepEqual(codesOf(r['GET /a']), ['receiver_origin_unproven']);
+});
+
+test('r2: Group ผูกใหม่ใน if ทำให้ route หลัง if unresolved', (t) => {
+  const root = miniRepo(t, {
+    'main.go': `package main
+
+${GIN}
+func main() {
+	r := gin.New()
+	g := r.Group("/v1")
+	if flag {
+		g = r.Group("/v2")
+	}
+	g.GET("/after", h)
+	r.GET("/plain", h)
+}
+
+func h(c *gin.Context) {}
+`,
+  });
+  const routes = extractGo(root, '.', 'api').routes;
+  const after = routes.find((x) => x.path.endsWith('/after'));
+  assert.equal(after.state, 'unresolved');
+  assert.deepEqual(codesOf(after), ['conditional_group_binding']);
+  assert.equal(byEndpoint(routes)['GET /plain'].state, 'resolved_static');
+});
+
+test('r2: Use ใน if บน engine = conditional_middleware ไม่ใส่ global', (t) => {
+  const root = miniRepo(t, {
+    'main.go': `package main
+
+${GIN}
+func main() {
+	r := gin.New()
+	r.Use(logMW)
+	if flag {
+		r.Use(auth)
+	}
+	r.GET("/x", h)
+}
+
+func h(c *gin.Context) {}
+`,
+  });
+  const x = byEndpoint(extractGo(root, '.', 'api').routes)['GET /x'];
+  assert.deepEqual(x.middleware.global, ['logMW']);
+  assert.deepEqual(codesOf(x), ['conditional_middleware']);
+});
+
+test('r2: registration ใน func literal (parameter shadow group) = conditional_registration', (t) => {
+  const root = miniRepo(t, {
+    'main.go': `package main
+
+${GIN}
+func main() {
+	r := gin.New()
+	g := r.Group("/outer")
+	func(g gin.IRouter) {
+		g.GET("/c", h)
+	}(r)
+	g.GET("/d", h)
+}
+
+func h(c *gin.Context) {}
+`,
+  });
+  const routes = extractGo(root, '.', 'api').routes;
+  const c = routes.find((x) => x.path.endsWith('/c'));
+  assert.equal(c.state, 'unresolved');
+  assert.ok(codesOf(c).includes('conditional_registration'), codesOf(c).join(','));
+  assert.equal(byEndpoint(routes)['GET /outer/d'].state, 'resolved_static');
+});
+
+test('r2: handler identifier ที่ถูก shadow ด้วย local = handler_shadowed', (t) => {
+  const root = miniRepo(t, {
+    'main.go': `package main
+
+${GIN}
+func main() {
+	r := gin.New()
+	h := func(c *gin.Context) {}
+	r.GET("/s", h)
+}
+
+func h(c *gin.Context) {}
+`,
+  });
+  const s = byEndpoint(extractGo(root, '.', 'api').routes)['GET /s'];
+  assert.deepEqual(codesOf(s), ['handler_shadowed']);
+  assert.deepEqual(s.handler, { kind: 'controller', symbol: 'h', file: 'main.go', line: 8 });
+});
+
+test('r2: go.mod symlink ออกนอก repo = path_outside_repo ไม่อ่าน', (t) => {
+  const outside = mkdtempSync(join(tmpdir(), 'api-contract-go-outside-'));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  writeFileSync(join(outside, 'go.mod'), GO_MOD);
+  const root = miniRepo(t, { 'main.go': `package main\n\n${GIN}\nfunc main() {\n\tr := gin.New()\n\tr.GET("/x", h)\n}\n\nfunc h(c *gin.Context) {}\n` });
+  rmSync(join(root, 'go.mod'));
+  symlinkSync(join(outside, 'go.mod'), join(root, 'go.mod'));
+  const out = extractGo(root, '.', 'api');
+  assert.equal(out.routes.length, 0);
+  assert.deepEqual(out.problems.map((p) => p.code), ['path_outside_repo']);
+});
+
+test('r2: ไฟล์มี build constraint = build_constrained', (t) => {
+  const body = (p) => `package main\n\n${GIN}\nfunc ${p}() {\n\tr := gin.New()\n\tr.GET("/${p}", h${p})\n}\n\nfunc h${p}(c *gin.Context) {}\n`;
+  const root = miniRepo(t, {
+    'tagged.go': `//go:build linux\n\n${body('tagged')}`,
+    'srv_windows.go': body('win'),
+    'plain.go': body('plain'),
+  });
+  const r = byEndpoint(extractGo(root, '.', 'api').routes);
+  assert.deepEqual(codesOf(r['GET /tagged']), ['build_constrained']);
+  assert.deepEqual(codesOf(r['GET /win']), ['build_constrained']);
+  assert.equal(r['GET /plain'].state, 'resolved_static');
+});
+
+test('r2: Use บน engine ที่พิสูจน์ผ่าน parameter เข้า middleware.global · call site สแกนครั้งเดียว', (t) => {
+  const many = Array.from({ length: 30 }, (_, i) => `\tr.GET("/r${i}", h)`).join('\n');
+  const root = miniRepo(t, {
+    'main.go': `package main
+
+${GIN}
+type M struct{}
+
+func (m *M) RegisterRoutes(r gin.IRouter) {
+	r.Use(audit)
+${many}
+}
+
+func main() {
+	e := gin.New()
+	m := &M{}
+	m.RegisterRoutes(e)
+}
+
+func h(c *gin.Context) {}
+`,
+  });
+  const out = extractGo(root, '.', 'api');
+  const r0 = byEndpoint(out.routes)['GET /r0'];
+  assert.equal(r0.state, 'resolved_static');
+  assert.deepEqual(r0.middleware.global, ['audit']);
+  assert.deepEqual(r0.middleware.declared, []);
+  assert.equal(out.routes.length, 30);
+  assert.equal(out.stats.callsite_scans, 1);
 });
 
 test('helpers: gin joinPaths/param template/comment mask', () => {
