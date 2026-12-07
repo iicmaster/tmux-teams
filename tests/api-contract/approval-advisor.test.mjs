@@ -10,6 +10,7 @@ import {
   verifyAdvisorApproval, readReviewFile, parseOutbox, seatModelKey,
 } from '../../plugins/tmux-teams/skills/api-contract/lib/approval-advisor.mjs';
 import { payloadDigest } from '../../plugins/tmux-teams/skills/api-contract/lib/approval-github.mjs';
+import { fullReceipt } from './fixtures/advisor-receipt.mjs';
 import { validateCertificationAndEvidence } from '../../plugins/tmux-teams/skills/api-contract/lib/contract-schema.mjs';
 
 const hex = (c) => `sha256:${c.repeat(64)}`;
@@ -33,30 +34,20 @@ function expectedPayload(zone = 2, over = {}) {
   };
 }
 
-function receiptJson({ worker = 'codex', identity = 'gpt-6-luna[max]', status = 'matched', taskId = 'rev-1', outcome = 'succeeded' } = {}) {
-  return JSON.stringify({
-    schema: 'acp-session-receipt',
-    schema_version: 'acp-session-receipt.v1',
-    task_id: taskId,
-    dispatch_id: '00000000-0000-4000-8000-000000000001',
-    worker,
-    operation_outcome: outcome,
-    requested_model: identity.replace(/\[.*$/, ''),
-    effective_identity: identity,
-    identity_status: status,
-  }, null, 2) + '\n';
+function receiptJson(opts = {}, mutate = (r) => r) {
+  return JSON.stringify(mutate(fullReceipt(opts)), null, 2) + '\n';
 }
 
 function outboxText({ head = HEAD, verdict = 'APPROVE', payload, taskId = 'rev-1', teamDone = true } = {}) {
   return `REVIEWED_HEAD: ${head}\nVERDICT: ${verdict}\nPAYLOAD_DIGEST: ${payload}\n\nไม่มีข้อค้าน\n${teamDone ? `TEAM_DONE ${taskId}\n` : ''}`;
 }
 
-function world({ zone = 2, seat = SEAT, receipt = {}, outbox = {}, seats, history = [], tamper, refOver = {}, expectedOver = {} } = {}) {
+function world({ zone = 2, seat = SEAT, receipt = {}, receiptMutate, outbox = {}, seats, history = [], tamper, refOver = {}, expectedOver = {} } = {}) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'api-advisor-'));
   fs.mkdirSync(path.join(repo, 'docs/api/reviews'), { recursive: true });
   const expected = expectedPayload(zone, expectedOver);
   const pd = payloadDigest(expected);
-  const rText = receiptJson(receipt);
+  const rText = receiptJson(receipt, receiptMutate);
   const oText = outboxText({ payload: pd, ...outbox });
   fs.writeFileSync(path.join(repo, 'docs/api/reviews/r.receipt.json'), rText);
   fs.writeFileSync(path.join(repo, 'docs/api/reviews/r.outbox.txt'), oText);
@@ -267,4 +258,29 @@ test('render r1-5: Provenance ไม่มี approval_source = HTML เหม�
   assert.equal(renderProvenanceList(prov), MAIN);
   assert.equal(renderProvenanceList({ ...prov, approval_source: 'github' }), MAIN);
   assert.match(renderProvenanceList({ ...prov, approval_source: 'advisor-receipt' }), /<dt>approval_source<\/dt>/);
+});
+
+// ---- regression จาก luna r2 (2fad4c1) ----------------------------------------------
+
+test('advisor r2: receipt probe ของ luna (มีแค่ 7 key) → INVALID_APPROVAL', async () => {
+  const probe = (r) => Object.fromEntries(['schema', 'schema_version', 'task_id', 'worker', 'operation_outcome', 'effective_identity', 'identity_status'].map((k) => [k, r[k]]));
+  const { args } = world({ receiptMutate: probe });
+  const r = await verifyAdvisorApproval(args);
+  assert.equal(r.status, 'INVALID_APPROVAL');
+  assert.match(reasonsOf(r), /receipt ไม่ผ่าน schema acp-session-receipt\.v1 ของ acp-companion: receipt has an unexpected field set/);
+});
+
+test('advisor r2: receipt key เกิน / ขาดหนึ่ง key / ชนิดผิด / invariant success ผิด → INVALID_APPROVAL', async () => {
+  const cases = [
+    [(r) => ({ ...r, extra: 1 }), /unexpected field set/],
+    [(r) => { const { transport, ...rest } = r; return rest; }, /unexpected field set/],
+    [(r) => ({ ...r, operation_rpc_id: '2' }), /JSON-RPC id is invalid/],
+    [(r) => ({ ...r, initialize_agent_info: null }), /successful receipt lacks its operation witness/],
+  ];
+  for (const [mutate, re] of cases) {
+    const { args } = world({ receiptMutate: mutate });
+    const r = await verifyAdvisorApproval(args);
+    assert.equal(r.status, 'INVALID_APPROVAL');
+    assert.match(reasonsOf(r), re);
+  }
 });

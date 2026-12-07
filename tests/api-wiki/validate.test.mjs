@@ -29,6 +29,7 @@ import { meaningDigest, policyDigest } from '../../plugins/tmux-teams/skills/api
 import { payloadDigest } from '../../plugins/tmux-teams/skills/api-contract/lib/approval-github.mjs';
 import { PAYLOAD_SCHEMA_VERSION } from '../../plugins/tmux-teams/skills/api-contract/scripts/payload.mjs';
 import { endpointId, contractRelPath } from '../../plugins/tmux-teams/skills/api-contract/lib/endpoint-id.mjs';
+import { fullReceipt } from '../api-contract/fixtures/advisor-receipt.mjs';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(TEST_DIR, '..', '..', 'plugins', 'tmux-teams', 'skills', 'api-wiki');
@@ -1718,11 +1719,7 @@ function buildAdvisorCase(policyYml) {
   const head = 'd'.repeat(40);
   const payload = zone2Payload(fm, { meaning_digest: curMeaning, certified_against: fm.source_digest, policy_digest: pDigest, reviewed_commit: head });
   const pd = payloadDigest(payload);
-  const receipt = JSON.stringify({
-    schema: 'acp-session-receipt', schema_version: 'acp-session-receipt.v1', task_id: 'rev-1',
-    dispatch_id: '00000000-0000-4000-8000-000000000001', worker: 'codex', operation_outcome: 'succeeded',
-    effective_identity: 'gpt-6-luna[max]', identity_status: 'matched',
-  });
+  const receipt = JSON.stringify(fullReceipt());
   const outbox = `REVIEWED_HEAD: ${head}\nVERDICT: APPROVE\nPAYLOAD_DIGEST: ${pd}\nTEAM_DONE rev-1\n`;
   fs.mkdirSync(path.join(repo, 'docs/api/reviews'), { recursive: true });
   fs.writeFileSync(path.join(repo, 'docs/api/reviews/get-root.receipt.json'), receipt);

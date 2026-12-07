@@ -10,12 +10,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { payloadDigest, signedFreshness } from './approval-github.mjs';
 import { assertContainedPath } from './repo-config.mjs';
+// schema ของ receipt ใช้ตัวเดียวกับที่ acp-companion ใช้เขียน (ไม่มี schema ชุดที่สอง)
+import { validateReceiptValue } from '../../tmux-teams/scripts/acp-receipt-schema.mjs';
 
 export const ADVISOR_PROVIDER = 'advisor-receipt';
 export const ADVISOR_REVIEWS_DIR = 'docs/api/reviews/';
 export const ADVISOR_APPROVE_VERDICTS = ['APPROVE', 'ACCEPT'];
-const RECEIPT_SCHEMA = 'acp-session-receipt';
-const RECEIPT_SCHEMA_VERSION = 'acp-session-receipt.v1';
 const MAX_BYTES = 1024 * 1024;
 
 const FULL_SHA_RE = /^[0-9a-f]{40}$/;
@@ -109,8 +109,10 @@ export async function verifyAdvisorApproval({
     }
   }
   if (receipt) {
-    if (receipt.schema !== RECEIPT_SCHEMA || receipt.schema_version !== RECEIPT_SCHEMA_VERSION) {
-      reasons.push(`receipt schema ต้องเป็น ${RECEIPT_SCHEMA_VERSION}`);
+    try {
+      validateReceiptValue(receipt);
+    } catch (e) {
+      reasons.push(`receipt ไม่ผ่าน schema acp-session-receipt.v1 ของ acp-companion: ${e.message}`);
     }
     if (receipt.identity_status !== 'matched') {
       reasons.push(`receipt identity_status = ${receipt.identity_status} ไม่ใช่ matched`);
