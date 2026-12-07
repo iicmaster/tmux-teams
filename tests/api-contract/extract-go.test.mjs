@@ -8,6 +8,7 @@ import { join, dirname } from 'node:path';
 import { extractGo, ginJoinPaths, ginPathToTemplate, maskGoComments } from '../../plugins/tmux-teams/skills/api-contract/lib/extract-go.mjs';
 import { extractAll } from '../../plugins/tmux-teams/skills/api-contract/scripts/extract.mjs';
 import { detectApps, loadRepoConfig } from '../../plugins/tmux-teams/skills/api-contract/lib/repo-config.mjs';
+import { buildFrontmatter } from '../../plugins/tmux-teams/skills/api-contract/scripts/init.mjs';
 
 const MOD_GO = `package bank
 
@@ -20,6 +21,11 @@ func (m *Module) RegisterRoutes(r gin.IRouter) {
 	r.GET("/api/bank-accounts/:id", m.Ctl.GetBankAccount)
 	r.POST("/api/bank-transactions/:id/approve-edit", employeeauth.RequireEmployee(m.auth, true), employeeauth.RequireRealmRole("a(b"), m.Ctl.ApproveEdit)
 	r.DELETE("/api/missing", m.Ctl.NotDefined)
+}
+
+type Module struct {
+	Ctl  *Controller
+	auth any
 }
 `;
 
@@ -72,12 +78,43 @@ func putFile(c *gin.Context) {}
 func authMW() gin.HandlerFunc { return nil }
 `;
 
+const GO_MOD = 'module example\n\ngo 1.22\n\nrequire github.com/gin-gonic/gin v1.10.0\n';
+
+// engine จาก factory ข้ามไฟล์ + Use ใน factory → ต้องเป็น middleware.global ของ route ใน RegisterRoutes
+const ROUTE_GO = `package routes
+
+import "github.com/gin-gonic/gin"
+
+func NewEngine() *gin.Engine {
+	r := gin.New()
+	r.Use(gin.Recovery(), corsMW())
+	return r
+}
+`;
+
+const SERVER_GO = `package main
+
+import (
+	"example/app/modules/bank"
+	"example/routes"
+)
+
+func serve() {
+	eng := routes.NewEngine()
+	m := bank.New()
+	m.RegisterRoutes(eng)
+}
+`;
+
 function makeRepo(t) {
   const root = mkdtempSync(join(tmpdir(), 'api-contract-go-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const files = {
-    'go.mod': 'module example\n\ngo 1.22\n',
+    'go.mod': GO_MOD,
     'main.go': MAIN_GO,
+    'server.go': SERVER_GO,
+    'routes/route.go': ROUTE_GO,
+    'app/modules/bank/bank.svc.go': 'package bank\n\nfunc svc() {}\n',
     'app/modules/bank/bank.mod.go': MOD_GO,
     'app/modules/bank/bank.ctl.go': CTL_GO,
     'app/modules/bank/bank_test.go': 'package bank\nfunc x(r gin.IRouter) { r.GET("/test-only", h) }\n',
@@ -105,6 +142,8 @@ test('extractGo: RegisterRoutes สกัด method/path/middleware/handler cita
   assert.deepEqual(approve.handler, { kind: 'controller', symbol: 'm.Ctl.ApproveEdit', file: 'app/modules/bank/bank.ctl.go', line: 13 });
   assert.deepEqual(approve.middleware.declared, ['employeeauth.RequireEmployee(m.auth, true)', 'employeeauth.RequireRealmRole("a(b")']);
   assert.equal(approve.state, 'resolved_static');
+  assert.deepEqual(approve.middleware.global, ['gin.Recovery()', 'corsMW()']);
+  assert.ok(approve.files.includes('app/modules/bank/bank.svc.go') && approve.files.includes('go.mod') && approve.files.includes('routes/route.go'), approve.files.join(','));
 
   assert.equal(r['GET /api/bank-accounts/{id}'].handler.line, 9);
   const missing = r['DELETE /api/missing'];
@@ -131,7 +170,7 @@ test('extractGo: main.go closure + Group ซ้อน + Use + Any + Handle + cat
   assert.ok(patch, 'Group ซ้อนต้อง join prefix');
   assert.deepEqual(patch.middleware.declared, ['authMW()', 'auditMW', 'adminOnly()']);
   assert.equal(patch.handler.kind, 'controller');
-  assert.equal(patch.reasons[0].code, 'handler_method_not_found'); // handlers.PatchUser อยู่นอกแพ็กเกจ
+  assert.equal(patch.reasons[0].code, 'handler_not_resolved'); // handlers ไม่ใช่ import ที่รู้จัก
 
   assert.equal(r['ANY /api/v1/admin/echo'].handler.line, 29);
   assert.equal(r['ANY /api/v1/admin/echo'].state, 'resolved_static');
@@ -177,40 +216,128 @@ test('detectApps: go.mod ในโฟลเดอร์ย่อยระดั�
   assert.deepEqual(detectApps(root), [{ app_id: 'svc', stack: 'go', root: 'svc' }]);
 });
 
-test('fail closed: handler ชื่อซ้ำหลาย receiver · group ไม่รั่วข้าม func · group ผูก selector', (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'api-contract-go-amb-'));
+function miniRepo(t, files, goMod = GO_MOD) {
+  const root = mkdtempSync(join(tmpdir(), 'api-contract-go-mini-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  mkdirSync(join(root, 'p'));
-  writeFileSync(join(root, 'go.mod'), 'module x\n');
-  writeFileSync(join(root, 'p/routes.go'), `package p
-
-func A(r gin.IRouter) {
-	g := r.Group("/a")
-	g.GET("/one", m.Ctl.Get)
-	m.api = r.Group("/sel")
-	m.api.GET("/two", m.Ctl.Send)
+  for (const [rel, content] of Object.entries({ 'go.mod': goMod, ...files })) {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), content);
+  }
+  return root;
 }
+
+test('receiver ที่พิสูจน์ที่มาไม่ได้ = unresolved (ไม่มี call site / caller ส่ง group)', (t) => {
+  const root = miniRepo(t, {
+    'p/routes.go': `package p
 
 func B(g gin.IRouter) {
-	g.GET("/three", m.Sub.Send)
+	g.GET("/three", h)
 }
-`);
-  writeFileSync(join(root, 'p/ctl.go'), `package p
 
-func (c *Ctl) Get(x *gin.Context) {}
-func (r *Repo) Get(id int) {}
-func (c *Ctl) Send(x *gin.Context) {}
-func (s *Sub) Send(x *gin.Context) {}
-`);
+func RegisterX(r gin.IRouter) {
+	r.GET("/x", h)
+}
+
+func wire() {
+	eng := gin.New()
+	api := eng.Group("/v1")
+	RegisterX(api)
+}
+
+func h(c *gin.Context) {}
+`,
+  });
   const r = byEndpoint(extractGo(root, '.', 'api').routes);
-  // Get: 2 ตัว แต่รับ gin.Context ตัวเดียว → resolve ได้
-  assert.deepEqual(r['GET /a/one'].handler, { kind: 'controller', symbol: 'm.Ctl.Get', file: 'p/ctl.go', line: 3 });
-  // Send: 2 ตัวรับ gin.Context ทั้งคู่ → ambiguous ไม่เดา
-  assert.equal(r['GET /sel/two'].state, 'unresolved');
-  assert.equal(r['GET /sel/two'].reasons[0].code, 'handler_ambiguous');
-  assert.deepEqual(r['GET /sel/two'].handler, { kind: 'controller', symbol: 'm.Ctl.Send', file: 'p/routes.go', line: 7 });
-  // g ใน B เป็น parameter — ต้องไม่รับ prefix /a จาก A
-  assert.ok(r['GET /three'], 'group ของ func A ห้ามรั่วมา func B');
+  assert.equal(r['GET /three'].state, 'unresolved');
+  assert.equal(r['GET /three'].reasons[0].code, 'receiver_origin_unproven');
+  assert.equal(r['GET /x'].state, 'unresolved');
+  assert.equal(r['GET /x'].reasons[0].code, 'receiver_origin_unproven');
+});
+
+test('handler qualified: pkg.Func ไปแพ็กเกจที่ import · recv.Field.Method ตามชนิด field', (t) => {
+  const root = miniRepo(t, {
+    'main.go': `package main
+
+import "example/other"
+
+func main() {
+	e := gin.New()
+	e.GET("/o", other.Get)
+	m := &Module{}
+	m.Register(e)
+}
+
+func Get(c *gin.Context) {}
+`,
+    'mod.go': `package main
+
+type Module struct {
+	Ctl *Controller
+}
+
+func (m *Module) Register(r gin.IRouter) {
+	r.GET("/s", m.Ctl.Send)
+}
+
+func (c *Controller) Send(x *gin.Context) {}
+func (s *Sub) Send(x *gin.Context) {}
+`,
+    'other/get.go': `package other
+
+func Get(c *gin.Context) {}
+`,
+  });
+  const r = byEndpoint(extractGo(root, '.', 'api').routes);
+  assert.deepEqual(r['GET /o'].handler, { kind: 'controller', symbol: 'other.Get', file: 'other/get.go', line: 3 });
+  assert.deepEqual(r['GET /s'].handler, { kind: 'controller', symbol: 'm.Ctl.Send', file: 'mod.go', line: 11 });
+  assert.equal(r['GET /s'].state, 'resolved_static');
+});
+
+test('group shadow ใน block ซ้อน: route หลัง block ใช้ group นอก', (t) => {
+  const root = miniRepo(t, {
+    'main.go': `package main
+
+func main() {
+	r := gin.New()
+	g := r.Group("/outer")
+	{
+		g := r.Group("/inner")
+		g.GET("/in", h)
+	}
+	g.GET("/after", h)
+}
+
+func h(c *gin.Context) {}
+`,
+  });
+  const paths = extractGo(root, '.', 'api').routes.map((x) => x.path).sort();
+  assert.deepEqual(paths, ['/inner/in', '/outer/after']);
+});
+
+test('files ครอบแพ็กเกจของ handler: แก้ไฟล์ service ในแพ็กเกจแล้ว source_digest เปลี่ยน', (t) => {
+  const root = makeRepo(t);
+  const app = extractGo(root, '.', 'api');
+  const route = app.routes.find((x) => x.path === '/api/bank-accounts');
+  const before = buildFrontmatter(root, app, route).source_digest;
+  writeFileSync(join(root, 'app/modules/bank/bank.svc.go'), 'package bank\n\nfunc svc() { _ = 1 }\n');
+  const after = buildFrontmatter(root, app, route).source_digest;
+  assert.notEqual(before, after);
+});
+
+test('go.mod ที่ไม่ require gin = go_framework_unsupported ไม่สกัด route', (t) => {
+  const root = miniRepo(t, { 'main.go': 'package main\n\nfunc main() {\n\tr := gin.New()\n\tr.GET("/x", h)\n}\n' }, 'module example\n\ngo 1.22\n');
+  const out = extractGo(root, '.', 'api');
+  assert.equal(out.routes.length, 0);
+  assert.deepEqual(out.problems.map((p) => p.code), ['go_framework_unsupported']);
+});
+
+test('หยุด scan ที่ go.mod ซ้อน', (t) => {
+  const root = miniRepo(t, {
+    'main.go': 'package main\n\nfunc main() {\n\tr := gin.New()\n\tr.GET("/root", h)\n}\n\nfunc h(c *gin.Context) {}\n',
+    'tools/go.mod': GO_MOD,
+    'tools/main.go': 'package main\n\nfunc main() {\n\tr := gin.New()\n\tr.GET("/nested", h)\n}\n\nfunc h(c *gin.Context) {}\n',
+  });
+  assert.deepEqual(extractGo(root, '.', 'api').routes.map((x) => x.path), ['/root']);
 });
 
 test('config: stack "gin" normalize เป็น go', (t) => {
