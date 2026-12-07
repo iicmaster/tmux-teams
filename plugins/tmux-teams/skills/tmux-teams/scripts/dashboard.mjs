@@ -180,6 +180,72 @@ export function scanInstalledSubagents(projectRoot, { rosterPath = ROSTER_PATH }
   }
 }
 
+export function analyzeWorkflowGraph({ entry, nodes = [], edges = [] } = {}) {
+  const nodeMap = new Map((nodes ?? []).map((n) => [n.id, n]))
+  const isBlockedTerminal = (nodeId) => {
+    const n = nodeMap.get(nodeId)
+    return Boolean(n && n.type === 'terminal' && (n.status === 'blocked' || n.id === 'halted'))
+  }
+
+  const normalizedEdges = (edges ?? []).map((e, idx) => ({
+    index: idx,
+    from: e.from,
+    to: e.to,
+    when: e.when ?? '',
+    max_revisits: Number.isInteger(e.max_revisits) ? e.max_revisits : null,
+    is_halted_exit: isBlockedTerminal(e.to),
+    is_loop: false,
+  }))
+
+  const outgoing = new Map()
+  for (const edge of normalizedEdges) {
+    if (!outgoing.has(edge.from)) outgoing.set(edge.from, [])
+    outgoing.get(edge.from).push(edge)
+  }
+  // Prefer forward edges (without max_revisits and not targeting blocked terminals)
+  // before bounded back-edges so the DFS spanning tree follows the forward spine.
+  for (const list of outgoing.values()) {
+    list.sort((a, b) => {
+      const score = (x) => (x.max_revisits !== null ? 2 : 0) + (x.is_halted_exit ? 1 : 0)
+      return score(a) - score(b) || a.index - b.index
+    })
+  }
+
+  const state = new Map() // undefined = unvisited, 1 = visiting (on stack), 2 = done
+  const loopIndices = new Set()
+  function dfs(u) {
+    state.set(u, 1)
+    for (const edge of outgoing.get(u) ?? []) {
+      const vState = state.get(edge.to)
+      if (vState === 1) {
+        loopIndices.add(edge.index)
+      } else if (!vState) {
+        dfs(edge.to)
+      }
+    }
+    state.set(u, 2)
+  }
+
+  if (entry && nodeMap.has(entry)) dfs(entry)
+  for (const n of nodes ?? []) {
+    if (!state.get(n.id)) dfs(n.id)
+  }
+
+  const analyzedEdges = normalizedEdges.map(({ index, ...rest }) => ({
+    ...rest,
+    is_loop: loopIndices.has(index),
+  }))
+  const loopCount = analyzedEdges.filter((e) => e.is_loop).length
+  const hasLoops = loopCount > 0
+
+  return {
+    has_loops: hasLoops,
+    loop_count: loopCount,
+    topology: hasLoops ? 'loopable' : 'dag',
+    edges: analyzedEdges,
+  }
+}
+
 export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH } = {}) {
   const repo = resolve(projectRoot)
   const modeInfo = resolveProjectWorkflowMode(repo)
@@ -198,21 +264,31 @@ export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH } 
       const nodes = Object.entries(def.nodes ?? {}).map(([nodeId, nodeDef]) => ({
         id: nodeId,
         type: nodeDef.type,
+        status: nodeDef.status ?? null,
         agent: nodeDef.agent ?? null,
         kind: nodeDef.kind ?? null,
         command: nodeDef.command ?? null,
       }))
-      const boundedEdges = (def.edges ?? [])
-        .filter((e) => Number.isInteger(e.max_revisits))
-        .map((e) => `${e.from} --(${e.when}, max=${e.max_revisits})--> ${e.to}`)
+      const analysis = analyzeWorkflowGraph({
+        entry: def.entry,
+        nodes,
+        edges: def.edges ?? [],
+      })
+      const boundedEdges = analysis.edges
+        .filter((e) => e.max_revisits !== null || e.is_loop)
+        .map((e) => `${e.from} --(${e.when}${e.max_revisits !== null ? `, max=${e.max_revisits}` : ''})--> ${e.to}`)
       workflows.push({
         id,
         mode: 'agent',
         entry: def.entry,
         worktree_policy: def.worktree_policy ?? 'shared',
         node_count: nodes.length,
-        edge_count: (def.edges ?? []).length,
+        edge_count: analysis.edges.length,
+        has_loops: analysis.has_loops,
+        loop_count: analysis.loop_count,
+        topology: analysis.topology,
         nodes,
+        edges: analysis.edges,
         bounded_cycles: boundedEdges,
       })
     }
@@ -226,14 +302,30 @@ export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH } 
       const graph = JSON.parse(readFileSync(teamGraphPath, 'utf8'))
       if (graph?.routes && typeof graph.routes === 'object') {
         for (const [routeId, teams] of Object.entries(graph.routes)) {
+          const teamList = Array.isArray(teams) ? teams : []
+          const nodes = teamList.map((t) => ({ id: t, type: 'team', status: null, agent: null }))
+          const rawEdges = teamList.slice(0, -1).map((from, i) => ({
+            from,
+            to: teamList[i + 1],
+            when: 'next',
+          }))
+          const analysis = analyzeWorkflowGraph({
+            entry: teamList[0] ?? null,
+            nodes,
+            edges: rawEdges,
+          })
           workflows.push({
             id: `team:${routeId}`,
             mode: 'team',
-            entry: Array.isArray(teams) ? teams[0] ?? 'unknown' : 'unknown',
+            entry: teamList[0] ?? 'unknown',
             worktree_policy: 'team',
-            node_count: Array.isArray(teams) ? teams.length : 0,
-            edge_count: Math.max(0, (Array.isArray(teams) ? teams.length : 0) - 1),
-            nodes: Array.isArray(teams) ? teams.map((t) => ({ id: t, type: 'team', agent: null })) : [],
+            node_count: nodes.length,
+            edge_count: analysis.edges.length,
+            has_loops: analysis.has_loops,
+            loop_count: analysis.loop_count,
+            topology: analysis.topology,
+            nodes,
+            edges: analysis.edges,
             bounded_cycles: [],
           })
         }
@@ -280,6 +372,8 @@ export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH } 
 
   const counts = {
     workflows: workflows.length,
+    loopable_workflows: workflows.filter((w) => w.has_loops).length,
+    dag_workflows: workflows.filter((w) => !w.has_loops).length,
     agent_workflows: workflows.filter((w) => w.mode === 'agent').length,
     team_routes: workflows.filter((w) => w.mode === 'team').length,
     unique_subagents: installed.unique_count,
@@ -314,6 +408,269 @@ export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH } 
   }
 }
 
+export function renderWorkflowDiagramSvg(workflow, { activeNodeId = null } = {}) {
+  const esc = (v) => String(v ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+
+  const wfId = String(workflow?.id ?? 'workflow')
+  const uid = wfId.replace(/[^A-Za-z0-9_-]/g, '_') || 'wf'
+  const nodes = Array.isArray(workflow?.nodes) ? workflow.nodes : []
+  const edges = Array.isArray(workflow?.edges) ? workflow.edges : []
+  if (nodes.length === 0) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 72" width="360" height="72" data-workflow-id="${esc(wfId)}" data-topology="dag" data-has-loops="false" data-loop-count="0"><text x="16" y="40" fill="#94a3b8" font-size="12">No nodes defined</text></svg>`
+  }
+
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]))
+  const isBlockedNode = (n) => Boolean(n && n.type === 'terminal' && (n.status === 'blocked' || n.id === 'halted'))
+  const forwardNodes = nodes.filter((n) => !isBlockedNode(n))
+  const haltedNodes = nodes.filter((n) => isBlockedNode(n))
+
+  const forwardEdges = edges.filter((e) => !e.is_loop && !e.is_halted_exit)
+  const loopEdges = edges.filter((e) => e.is_loop)
+  const haltedEdges = edges.filter((e) => e.is_halted_exit)
+
+  // Longest-path column assignment over forward DAG
+  const col = new Map()
+  const inDeg = new Map(forwardNodes.map((n) => [n.id, 0]))
+  const fwdOut = new Map(forwardNodes.map((n) => [n.id, []]))
+  for (const e of forwardEdges) {
+    if (!inDeg.has(e.from) || !inDeg.has(e.to)) continue
+    fwdOut.get(e.from).push(e.to)
+    inDeg.set(e.to, inDeg.get(e.to) + 1)
+  }
+  const queue = []
+  if (workflow?.entry && inDeg.has(workflow.entry) && inDeg.get(workflow.entry) === 0) {
+    queue.push(workflow.entry)
+    col.set(workflow.entry, 0)
+  }
+  for (const n of forwardNodes) {
+    if (inDeg.get(n.id) === 0 && !col.has(n.id)) {
+      queue.push(n.id)
+      col.set(n.id, 0)
+    }
+  }
+  let head = 0
+  while (head < queue.length) {
+    const u = queue[head++]
+    const uCol = col.get(u) ?? 0
+    for (const v of fwdOut.get(u) ?? []) {
+      const nextCol = uCol + 1
+      if ((col.get(v) ?? -1) < nextCol) col.set(v, nextCol)
+      inDeg.set(v, inDeg.get(v) - 1)
+      if (inDeg.get(v) === 0) queue.push(v)
+    }
+  }
+  let fallbackCol = 0
+  for (const n of forwardNodes) {
+    if (!col.has(n.id)) col.set(n.id, fallbackCol++)
+  }
+
+  // Group forward nodes sharing the same column cleanly without overlap
+  const byCol = new Map()
+  let maxCol = 0
+  for (const n of forwardNodes) {
+    const c = col.get(n.id) ?? 0
+    if (c > maxCol) maxCol = c
+    if (!byCol.has(c)) byCol.set(c, [])
+    byCol.get(c).push(n)
+  }
+  let maxRowCount = 1
+  for (const list of byCol.values()) {
+    if (list.length > maxRowCount) maxRowCount = list.length
+  }
+
+  const nodeW = 136
+  const nodeH = 54
+  const colStep = 186
+  const rowStep = 78
+  const padX = 28
+
+  const sortedLoops = [...loopEdges].sort((a, b) => {
+    const spanA = Math.abs((col.get(a.from) ?? 0) - (col.get(a.to) ?? 0))
+    const spanB = Math.abs((col.get(b.from) ?? 0) - (col.get(b.to) ?? 0))
+    return spanA - spanB
+  })
+
+  const skipEdges = forwardEdges.filter((e) => {
+    const cf = col.get(e.from) ?? 0
+    const ct = col.get(e.to) ?? 0
+    return Math.abs(ct - cf) > 1
+  })
+
+  const topReserve = Math.max(32, sortedLoops.length * 32 + 24)
+  const row0Y = topReserve
+  const spineBottom = row0Y + (maxRowCount - 1) * rowStep + nodeH
+  const skipReserve = skipEdges.length > 0 ? 44 + (skipEdges.length - 1) * 26 : 16
+  const haltedLabelRowY = spineBottom + 20
+  const haltedBoxY = haltedEdges.length > 0
+    ? Math.max(spineBottom + skipReserve + 46, haltedLabelRowY + 46)
+    : spineBottom + 16
+  const hasHaltedRow = haltedNodes.length > 0
+  const svgW = Math.max(360, padX * 2 + maxCol * colStep + nodeW)
+  const svgH = (hasHaltedRow ? haltedBoxY + nodeH + 34 : spineBottom + skipReserve + 28)
+
+  const pos = new Map()
+  for (const [c, list] of byCol.entries()) {
+    list.forEach((n, rIdx) => {
+      pos.set(n.id, {
+        x: padX + c * colStep,
+        y: row0Y + rIdx * rowStep,
+        col: c,
+        row: rIdx,
+      })
+    })
+  }
+  haltedNodes.forEach((n, idx) => {
+    const center = svgW / 2 - (haltedNodes.length * nodeW + (haltedNodes.length - 1) * 28) / 2
+    pos.set(n.id, {
+      x: Math.max(padX, center + idx * (nodeW + 28)),
+      y: haltedBoxY,
+      col: -1,
+      row: maxRowCount,
+    })
+  })
+
+  const typeStyle = (n) => {
+    if (n.type === 'terminal' && n.status === 'blocked') return { fill: '#2c121b', stroke: '#f87171', badge: '#fca5a5', label: 'blocked terminal' }
+    if (n.type === 'terminal') return { fill: '#0d2b22', stroke: '#34d399', badge: '#6ee7b7', label: 'completed' }
+    if (n.type === 'human_gate') return { fill: '#2b200e', stroke: '#fbbf24', badge: '#fde68a', label: 'human_gate' }
+    if (n.type === 'review_gate') return { fill: '#22183b', stroke: '#a78bfa', badge: '#ddd6fe', label: 'review_gate' }
+    if (n.type === 'command') return { fill: '#102836', stroke: '#38bdf8', badge: '#7dd3fc', label: 'command' }
+    if (n.type === 'gate') return { fill: '#1b2436', stroke: '#60a5fa', badge: '#93c5fd', label: 'gate' }
+    if (n.type === 'agent') return { fill: '#162542', stroke: '#38bdf8', badge: '#bae6fd', label: `agent: ${n.agent || 'auto'}` }
+    if (n.type === 'team') return { fill: '#102836', stroke: '#22d3ee', badge: '#a5f3fc', label: 'team' }
+    return { fill: '#18223d', stroke: '#64748b', badge: '#cbd5e1', label: n.type || 'node' }
+  }
+
+  const labelPill = (x, y, text, color, bg = '#0f172a', borderColor = color) => {
+    const t = String(text ?? '')
+    const w = Math.max(36, Math.min(168, t.length * 6.4 + 12))
+    const clipped = t.length > 25 ? `${t.slice(0, 23)}…` : t
+    return `<g><rect x="${(x - w / 2).toFixed(1)}" y="${(y - 9).toFixed(1)}" width="${w.toFixed(1)}" height="18" rx="9" fill="${bg}" stroke="${borderColor}" stroke-width="1" opacity="0.96"/><text x="${x.toFixed(1)}" y="${(y + 3.5).toFixed(1)}" text-anchor="middle" fill="${color}" font-size="10" font-weight="500">${esc(clipped)}</text></g>`
+  }
+
+  const defs = `<defs>
+    <marker id="arr-fwd-${uid}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#64748b"/></marker>
+    <marker id="arr-skip-${uid}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#38bdf8"/></marker>
+    <marker id="arr-loop-${uid}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#fbbf24"/></marker>
+    <marker id="arr-halt-${uid}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#f87171"/></marker>
+  </defs>`
+
+  const edgeParts = []
+  let skipIdx = 0
+
+  // 1. Halted exits (drawn underneath spine)
+  const haltedGroupCount = new Map()
+  for (const e of haltedEdges) {
+    const pFrom = pos.get(e.from)
+    const pTo = pos.get(e.to)
+    if (!pFrom || !pTo) continue
+    const idxForTarget = haltedGroupCount.get(e.to) ?? 0
+    haltedGroupCount.set(e.to, idxForTarget + 1)
+    const totalForTarget = haltedEdges.filter((x) => x.to === e.to).length
+    const spread = totalForTarget > 1 ? ((idxForTarget / (totalForTarget - 1)) - 0.5) * 90 : 0
+    const sx = pFrom.x + nodeW / 2
+    const sy = pFrom.y + nodeH
+    const tx = pTo.x + nodeW / 2 + spread
+    const ty = pTo.y - 2
+    const d = `M ${sx} ${sy} C ${sx} ${sy + 36}, ${tx} ${ty - 32}, ${tx} ${ty}`
+    edgeParts.push(`<path data-edge-kind="halted" data-from="${esc(e.from)}" data-to="${esc(e.to)}" d="${d}" fill="none" stroke="#f87171" stroke-opacity="0.55" stroke-width="1.4" marker-end="url(#arr-halt-${uid})"/>`)
+    edgeParts.push(labelPill(sx, sy + 18, e.when, '#fca5a5', '#1f1117', 'rgba(248,113,113,0.45)'))
+  }
+
+  // 2. Forward edges (straight adjacent + skip arcs)
+  for (const e of forwardEdges) {
+    const pFrom = pos.get(e.from)
+    const pTo = pos.get(e.to)
+    if (!pFrom || !pTo) continue
+    const colDiff = pTo.col - pFrom.col
+    if (colDiff === 1 && pFrom.row === pTo.row) {
+      const sx = pFrom.x + nodeW
+      const sy = pFrom.y + nodeH / 2
+      const tx = pTo.x - 2
+      const ty = pTo.y + nodeH / 2
+      edgeParts.push(`<path data-edge-kind="forward" data-from="${esc(e.from)}" data-to="${esc(e.to)}" d="M ${sx} ${sy} L ${tx} ${ty}" fill="none" stroke="#64748b" stroke-width="1.8" marker-end="url(#arr-fwd-${uid})"/>`)
+      edgeParts.push(labelPill((sx + tx) / 2, sy - 14, e.when, '#cbd5e1', '#0b1122', '#475569'))
+    } else if (colDiff > 1 || pFrom.row !== pTo.row) {
+      const sx = pFrom.x + nodeW * 0.68
+      const sy = pFrom.y + nodeH
+      const tx = pTo.x + nodeW * 0.32
+      const ty = pTo.y + nodeH + 2
+      const arcY = spineBottom + 36 + skipIdx * 24
+      skipIdx += 1
+      const d = `M ${sx} ${sy} C ${sx} ${arcY}, ${tx} ${arcY}, ${tx} ${ty}`
+      edgeParts.push(`<path data-edge-kind="skip" data-from="${esc(e.from)}" data-to="${esc(e.to)}" d="${d}" fill="none" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arr-skip-${uid})"/>`)
+      edgeParts.push(labelPill((sx + tx) / 2, arcY - 2, e.when, '#7dd3fc', '#0b1122', '#0284c7'))
+    } else {
+      // Same column fallback edge
+      const sx = pFrom.x + nodeW / 2
+      const sy = pFrom.y + nodeH
+      const tx = pTo.x + nodeW / 2
+      const ty = pTo.y - 2
+      edgeParts.push(`<path data-edge-kind="forward" data-from="${esc(e.from)}" data-to="${esc(e.to)}" d="M ${sx} ${sy} L ${tx} ${ty}" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-fwd-${uid})"/>`)
+      edgeParts.push(labelPill(sx + 28, (sy + ty) / 2, e.when, '#cbd5e1', '#0b1122', '#475569'))
+    }
+  }
+
+  // 3. Loop / back-edges arched cleanly above Row 0
+  sortedLoops.forEach((e, idx) => {
+    const pFrom = pos.get(e.from)
+    const pTo = pos.get(e.to)
+    if (!pFrom || !pTo) return
+    const sx = pFrom.x + nodeW * 0.42
+    const sy = pFrom.y
+    const tx = pTo.x + nodeW * 0.58
+    const ty = pTo.y - 2
+    const apexY = Math.max(18, row0Y - 30 - idx * 30)
+    const d = pFrom.x === pTo.x
+      ? `M ${pFrom.x + nodeW * 0.72} ${sy} C ${pFrom.x + nodeW + 18} ${apexY}, ${pTo.x - 18} ${apexY}, ${pTo.x + nodeW * 0.28} ${ty}`
+      : `M ${sx} ${sy} C ${sx} ${apexY}, ${tx} ${apexY}, ${tx} ${ty}`
+    const lbl = e.max_revisits !== null ? `${e.when} · max ${e.max_revisits}` : `${e.when} · loop`
+    edgeParts.push(`<path data-edge-kind="loop" data-from="${esc(e.from)}" data-to="${esc(e.to)}" d="${d}" fill="none" stroke="#fbbf24" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arr-loop-${uid})"/>`)
+    edgeParts.push(labelPill((sx + tx) / 2, apexY + 8, lbl, '#fde68a', '#21180a', '#d97706'))
+  })
+
+  // 4. Node boxes
+  const nodeParts = nodes.map((n) => {
+    const p = pos.get(n.id)
+    if (!p) return ''
+    const st = typeStyle(n)
+    const isActive = activeNodeId && activeNodeId === n.id
+    const isEntry = workflow?.entry === n.id
+    const borderStroke = isActive ? '#34d399' : st.stroke
+    const strokeW = isActive ? '2.6' : isEntry ? '2.2' : '1.5'
+    const title = n.id.length > 17 ? `${n.id.slice(0, 16)}…` : n.id
+    const sub = st.label.length > 20 ? `${st.label.slice(0, 19)}…` : st.label
+    const entryTag = isEntry
+      ? `<rect x="${p.x + 8}" y="${p.y - 8}" width="38" height="14" rx="7" fill="#0ea5e9"/><text x="${p.x + 27}" y="${p.y + 2}" text-anchor="middle" fill="#082f49" font-size="8.5" font-weight="700">ENTRY</text>`
+      : ''
+    const activeGlow = isActive
+      ? `<rect x="${p.x - 3}" y="${p.y - 3}" width="${nodeW + 6}" height="${nodeH + 6}" rx="12" fill="none" stroke="#34d399" stroke-opacity="0.45" stroke-width="2"/>`
+      : ''
+    return `<g data-node-id="${esc(n.id)}">${activeGlow}<rect x="${p.x}" y="${p.y}" width="${nodeW}" height="${nodeH}" rx="10" fill="${st.fill}" stroke="${borderStroke}" stroke-width="${strokeW}"/>${entryTag}<text x="${p.x + nodeW / 2}" y="${p.y + 24}" text-anchor="middle" fill="#f1f5f9" font-size="11.5" font-weight="600">${esc(title)}</text><text x="${p.x + nodeW / 2}" y="${p.y + 41}" text-anchor="middle" fill="${st.badge}" font-size="9.5">${esc(sub)}</text></g>`
+  })
+
+  const hasLoops = sortedLoops.length > 0
+  const legendItems = [
+    `<line x1="0" y1="6" x2="22" y2="6" stroke="#64748b" stroke-width="2"/><text x="28" y="10" fill="#94a3b8" font-size="10">Forward edge</text>`,
+  ]
+  if (skipEdges.length > 0) {
+    legendItems.push(`<line x1="112" y1="6" x2="134" y2="6" stroke="#38bdf8" stroke-width="2"/><text x="140" y="10" fill="#7dd3fc" font-size="10">Skip branch</text>`)
+  }
+  const loopOffset = skipEdges.length > 0 ? 222 : 112
+  if (hasLoops) {
+    legendItems.push(`<line x1="${loopOffset}" y1="6" x2="${loopOffset + 22}" y2="6" stroke="#fbbf24" stroke-width="2" stroke-dasharray="4 3"/><text x="${loopOffset + 28}" y="10" fill="#fde68a" font-size="10">Bounded loop (${sortedLoops.length})</text>`)
+  } else {
+    legendItems.push(`<circle cx="${loopOffset + 8}" cy="6" r="4" fill="#34d399"/><text x="${loopOffset + 18}" y="10" fill="#6ee7b7" font-size="10">Acyclic DAG (no loops)</text>`)
+  }
+  const legendY = svgH - 18
+  const legend = `<g transform="translate(${padX},${legendY})">${legendItems.join('')}</g>`
+
+  const topology = hasLoops ? 'loopable' : 'dag'
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}" style="max-width:100%;height:auto;display:block" role="img" aria-label="${esc(wfId)} workflow diagram (${topology})" data-workflow-id="${esc(wfId)}" data-topology="${topology}" data-has-loops="${hasLoops}" data-loop-count="${sortedLoops.length}">${defs}${edgeParts.join('')}${nodeParts.join('')}${legend}</svg>`
+}
+
 export function renderDashboardHtml(state) {
   const serializedState = JSON.stringify(state)
     .replace(/</g, '\\u003c')
@@ -346,6 +703,8 @@ code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .section{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:1.1rem 1.25rem}
 .section h2{margin:0 0 .85rem;font-size:1.05rem;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:.5rem}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:.85rem}
+.wf-stack{display:flex;flex-direction:column;gap:1rem}
+.diagram-wrap{background:#0b1122;border:1px solid var(--border);border-radius:10px;padding:.65rem;overflow-x:auto}
 .card{background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:.9rem 1rem;display:flex;flex-direction:column;gap:.55rem}
 .card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;flex-wrap:wrap}
 .card-title{font-weight:600;font-size:.98rem}
@@ -367,6 +726,7 @@ a.nav-link:hover{text-decoration:underline}
 (function(){
   const esc = (v) => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   const statusClass = (s) => s === 'completed' ? 'good' : (s === 'waiting_human' || s === 'running') ? 'warn' : s === 'blocked' ? 'bad' : 'accent';
+  const renderWorkflowDiagramSvg = ${renderWorkflowDiagramSvg.toString()};
   function render(state){
     document.getElementById('proj-title').textContent = state.project_id || 'tmux-teams';
     document.getElementById('mode-pill').textContent = 'mode: ' + (state.mode || 'unconfigured');
@@ -374,7 +734,11 @@ a.nav-link:hover{text-decoration:underline}
     document.getElementById('updated-at').textContent = 'Updated: ' + (state.updated_at || '');
     const c = state.counts || {};
     document.getElementById('kpi-wf').textContent = String(c.workflows ?? 0);
-    document.getElementById('kpi-wf-sub').textContent = (state.workflows || []).map((w) => w.id).join(', ') || 'none configured';
+    const loopWf = c.loopable_workflows ?? 0;
+    const dagWf = c.dag_workflows ?? 0;
+    document.getElementById('kpi-wf-sub').textContent = (c.workflows ?? 0) === 0
+      ? 'none configured'
+      : loopWf + ' loopable · ' + dagWf + ' DAG (no loops)';
     document.getElementById('kpi-sub').textContent = String(c.unique_subagents ?? 0);
     document.getElementById('kpi-sub-sub').textContent = (c.subagent_files ?? 0) + ' files across ' + ((c.harnesses || []).join(', ') || 'no harness');
     document.getElementById('kpi-runs').textContent = String(c.runs_total ?? 0);
@@ -385,15 +749,26 @@ a.nav-link:hover{text-decoration:underline}
     const laneNames = Object.entries(state.configured_agents || {}).map(([k, v]) => k + ': ' + v.adapter + '/' + v.model).join(' · ');
     document.getElementById('kpi-lanes-sub').textContent = laneNames || 'none';
 
+    const activeByWf = {};
+    for (const r of (state.runs || [])) {
+      if ((r.status === 'running' || r.status === 'waiting_human') && r.workflow_id && !activeByWf[r.workflow_id]) {
+        activeByWf[r.workflow_id] = r.current_node;
+      }
+    }
+
     const wfEl = document.getElementById('workflows-list');
     wfEl.innerHTML = (state.workflows || []).length === 0
       ? '<div class="empty">No workflows configured yet. Run <code>tmux-teams-setup bootstrap --yes</code>.</div>'
       : state.workflows.map((w) => {
-          const nodes = (w.nodes || []).map((n) => '<span class="tag">' + esc(n.id) + ' <small>(' + esc(n.type) + ')</small></span>').join('');
+          const hasLoops = Boolean(w.has_loops);
+          const topoBadge = hasLoops
+            ? '<span class="pill warn">Loopable · ' + esc(w.loop_count) + ' bounded loop' + (w.loop_count === 1 ? '' : 's') + '</span>'
+            : '<span class="pill good">Linear / DAG · No loops</span>';
+          const diagramSvg = renderWorkflowDiagramSvg(w, { activeNodeId: activeByWf[w.id] || null });
           const cycles = (w.bounded_cycles || []).length > 0
-            ? '<div class="subpath">Cycles: ' + esc(w.bounded_cycles.join(' | ')) + '</div>'
-            : '';
-          return '<div class="card"><div class="card-head"><span class="card-title">' + esc(w.id) + '</span><span class="pill accent">' + esc(w.mode) + ' · ' + esc(w.node_count) + ' nodes</span></div><div class="subpath">entry: <code>' + esc(w.entry) + '</code> · worktree: <code>' + esc(w.worktree_policy) + '</code></div><div class="tags">' + nodes + '</div>' + cycles + '</div>';
+            ? '<div class="subpath">Bounded loops: ' + esc(w.bounded_cycles.join(' | ')) + '</div>'
+            : '<div class="subpath">Forward-only path (no backward retry cycles)</div>';
+          return '<div class="card"><div class="card-head"><div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap"><span class="card-title">' + esc(w.id) + '</span>' + topoBadge + '</div><span class="pill accent">' + esc(w.mode) + ' · ' + esc(w.node_count) + ' nodes · ' + esc(w.edge_count ?? 0) + ' edges</span></div><div class="subpath">entry: <code>' + esc(w.entry) + '</code> · worktree: <code>' + esc(w.worktree_policy) + '</code></div><div class="diagram-wrap">' + diagramSvg + '</div>' + cycles + '</div>';
         }).join('');
 
     const subEl = document.getElementById('subagents-list');
@@ -502,8 +877,8 @@ ${css}
   </section>
 
   <section class="section">
-    <h2><span>Workflows</span></h2>
-    <div id="workflows-list" class="grid"></div>
+    <h2><span>Workflows (Flowchart Diagrams)</span></h2>
+    <div id="workflows-list" class="wf-stack"></div>
   </section>
 
   <section class="section">

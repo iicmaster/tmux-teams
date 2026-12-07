@@ -9,9 +9,11 @@ import { join } from 'node:path'
 import {
   DASHBOARD_HTML_FILE,
   DASHBOARD_STATE_FILE,
+  analyzeWorkflowGraph,
   collectDashboardState,
   ensureDashboard,
   renderDashboardHtml,
+  renderWorkflowDiagramSvg,
   startDashboardServer,
   stopDashboard,
   writeDashboardSnapshot,
@@ -188,5 +190,91 @@ test('ensureDashboard spawns once, reuses healthy server, respects TMUX_TEAMS_NO
     assert.equal(stopped.ok, true)
     assert.equal(stopped.stopped, true)
     assert.equal(existsSync(join(repo, '.tmux-teams', DASHBOARD_STATE_FILE)), false)
+  })
+})
+
+test('analyzeWorkflowGraph and renderWorkflowDiagramSvg distinguish loopable workflows from acyclic DAG workflows', async () => {
+  await withTempProject('dash-diagram-', async (repo) => {
+    // Generate default workflow.json (party-auto + quick-fix = 2 loopable workflows)
+    // and add one acyclic agent workflow (linear-audit) + one classic team route
+    generateDefaultWorkflow({
+      projectRoot: repo,
+      dryRun: false,
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+    })
+    const wfPath = join(repo, '.tmux-teams', 'workflow.json')
+    const wfJson = JSON.parse(readFileSync(wfPath, 'utf8'))
+    wfJson.workflows['linear-audit'] = {
+      entry: 'audit',
+      worktree_policy: 'token_isolated',
+      nodes: {
+        audit: { type: 'agent', agent: 'analyst', outcomes: ['ready', 'blocked'] },
+        verify: { type: 'command', command: ['npm', 'test'], outcomes: ['pass', 'fail'] },
+        done: { type: 'terminal', status: 'completed' },
+        halted: { type: 'terminal', status: 'blocked' },
+      },
+      edges: [
+        { from: 'audit', to: 'verify', when: 'ready' },
+        { from: 'audit', to: 'halted', when: 'blocked' },
+        { from: 'verify', to: 'done', when: 'pass' },
+        { from: 'verify', to: 'halted', when: 'fail' },
+      ],
+    }
+    writeFileSync(wfPath, JSON.stringify(wfJson, null, 2), 'utf8')
+    writeFileSync(join(repo, '.tmux-teams', 'graph.json'), JSON.stringify({
+      routes: { release: ['team-build', 'team-qa'] },
+    }, null, 2), 'utf8')
+
+    const state = collectDashboardState(repo)
+    assert.equal(state.counts.workflows, 4)
+    assert.equal(state.counts.loopable_workflows, 2)
+    assert.equal(state.counts.dag_workflows, 2)
+
+    const partyWf = state.workflows.find((w) => w.id === 'party-auto')
+    assert.equal(partyWf.has_loops, true)
+    assert.equal(partyWf.topology, 'loopable')
+    assert.equal(partyWf.loop_count, 5)
+    const partySvg = renderWorkflowDiagramSvg(partyWf, { activeNodeId: 'implement' })
+    assert.match(partySvg, /data-has-loops="true"/)
+    assert.match(partySvg, /data-loop-count="5"/)
+    assert.equal((partySvg.match(/data-edge-kind="loop"/g) ?? []).length, 5)
+    assert.match(partySvg, /data-edge-kind="skip"/)
+
+    const quickFixWf = state.workflows.find((w) => w.id === 'quick-fix')
+    assert.equal(quickFixWf.has_loops, true)
+    assert.equal(quickFixWf.loop_count, 2)
+    const quickSvg = renderWorkflowDiagramSvg(quickFixWf)
+    assert.equal((quickSvg.match(/data-edge-kind="loop"/g) ?? []).length, 2)
+
+    const linearWf = state.workflows.find((w) => w.id === 'linear-audit')
+    assert.equal(linearWf.has_loops, false)
+    assert.equal(linearWf.topology, 'dag')
+    assert.equal(linearWf.loop_count, 0)
+    const linearSvg = renderWorkflowDiagramSvg(linearWf)
+    assert.match(linearSvg, /data-has-loops="false"/)
+    assert.match(linearSvg, /data-topology="dag"/)
+    assert.equal((linearSvg.match(/data-edge-kind="loop"/g) ?? []).length, 0)
+    assert.match(linearSvg, /Acyclic DAG \(no loops\)/)
+
+    const teamWf = state.workflows.find((w) => w.id === 'team:release')
+    assert.equal(teamWf.has_loops, false)
+    assert.equal(teamWf.topology, 'dag')
+    const teamSvg = renderWorkflowDiagramSvg(teamWf)
+    assert.match(teamSvg, /data-has-loops="false"/)
+    assert.equal((teamSvg.match(/data-edge-kind="loop"/g) ?? []).length, 0)
+
+    // Direct analyzeWorkflowGraph check on cyclic vs non-cyclic graphs
+    const cyclic = analyzeWorkflowGraph({
+      entry: 'a',
+      nodes: [{ id: 'a', type: 'agent' }, { id: 'b', type: 'command' }, { id: 'done', type: 'terminal', status: 'completed' }],
+      edges: [
+        { from: 'a', to: 'b', when: 'done' },
+        { from: 'b', to: 'a', when: 'fail', max_revisits: 2 },
+        { from: 'b', to: 'done', when: 'pass' },
+      ],
+    })
+    assert.equal(cyclic.has_loops, true)
+    assert.equal(cyclic.loop_count, 1)
+    assert.equal(cyclic.topology, 'loopable')
   })
 })
