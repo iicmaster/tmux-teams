@@ -16,6 +16,32 @@ release: [plugins/tmux-teams/docs/UPGRADING.md](plugins/tmux-teams/docs/UPGRADIN
 
 ## 1. Quick start
 
+### AI-First Bootstrap (Any Harness — 3 Steps)
+
+Send this repository link to your AI coding agent (`Claude Code`, `ZCode`, `Codex`, `OpenCode`, or `AGY`) and run the three steps below. Project-local `--dry-run` is the safe default; global writes (`--scope global`) are opt-in only.
+
+1. **Install the plugin** (via marketplace or `git clone` / `npx skills`):
+
+   ```bash
+   claude plugin marketplace add iicmaster/tmux-teams
+   claude plugin install tmux-teams@tmux-teams
+   ```
+
+2. **Bootstrap BMAD subagents + default `party-auto` workflow (`.tmux-teams/workflow.json`):**
+
+   ```bash
+   node plugins/tmux-teams/skills/tmux-teams-setup/scripts/tmux-teams-setup.mjs bootstrap --project-root <repo>
+   node plugins/tmux-teams/skills/tmux-teams-setup/scripts/tmux-teams-setup.mjs bootstrap --yes --project-root <repo>
+   ```
+
+3. **Create & execute a task in 1 command** (authors `docs/specs/<date>-<slug>.md` via grill gate if no spec exists, or runs directly from `--spec`):
+
+   ```bash
+   node plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs --project-root <repo> --prompt "Add feature X" --json
+   ```
+
+### Classic Team-Based Quick Start (`mode: "team"`)
+
 1. Install the plugin:
 
    ```bash
