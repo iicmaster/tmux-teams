@@ -1018,3 +1018,8 @@ test('security hardening: YAML ปฏิเสธ __proto__/constructor/prototyp
   assert.equal(resBadEv.ok, false);
   assert.ok(resBadEv.errors.some((e) => /pr_id/.test(e)), resBadEv.errors.join(' | '));
 });
+
+test('YAML subset: ปฏิเสธ duplicate keys ทั้ง block map และ inline map (ไม่ overwrite เงียบๆ)', () => {
+  assert.throws(() => parseYaml('a: 1\na: 2\n'), /key ซ้ำ/);
+  assert.throws(() => parseYaml('obj: {x: 1, x: 2}\n'), /key ซ้ำ/);
+});

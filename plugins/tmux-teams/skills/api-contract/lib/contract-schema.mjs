@@ -16,6 +16,9 @@ function setSafeMapKey(obj, key, value) {
   if (FORBIDDEN_YAML_KEYS.has(key)) {
     throw new YamlSyntaxError(`key ต้องห้ามไม่อนุญาตใน YAML: ${key}`);
   }
+  if (Object.prototype.hasOwnProperty.call(obj, key)) {
+    throw new YamlSyntaxError(`key ซ้ำไม่อนุญาตใน YAML: ${key}`);
+  }
   Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
 }
 

@@ -114,9 +114,14 @@ export async function verifyZoneApproval({
   if (reasons.length > 0) return { status: 'INVALID_APPROVAL', reasons, verified: false };
 
   // freshness — digest เปลี่ยนตามธรรมชาติ = STALE ของโซน ไม่ใช่ INVALID (มติ verifier สองขั้น)
+  const hasCurrentPolicy = currentDigests != null && Object.prototype.hasOwnProperty.call(currentDigests, 'policy_digest');
+  const signedDigests = {
+    ...(expected.digests ?? {}),
+    ...(hasCurrentPolicy && expected?.policy_digest !== undefined ? { policy_digest: expected.policy_digest } : {}),
+  };
   const drift = zone === 2
-    ? zone2Drift(expected.digests ?? {}, currentDigests ?? {})
-    : evidenceDrift(expected.digests ?? {}, currentDigests ?? {});
+    ? zone2Drift(signedDigests, currentDigests ?? {})
+    : evidenceDrift(signedDigests, currentDigests ?? {});
   if (drift.status === 'stale') {
     return { status: 'STALE', reasons: [`digest เปลี่ยน: ${drift.relevantChanged.join(', ')}`], verified: true, drift };
   }
@@ -142,9 +147,9 @@ function assertValidRepoSlug(owner, repo) {
 }
 
 /** repository node_id ถาวร เช่น gh api repos/<owner>/<repo> → .node_id */
-export async function fetchRepositoryNodeId({ owner, repo }) {
+export async function fetchRepositoryNodeId({ owner, repo, ghApiFn = ghApi }) {
   assertValidRepoSlug(owner, repo);
-  const data = await ghApi(`repos/${owner}/${repo}`);
+  const data = await ghApiFn(`repos/${owner}/${repo}`);
   if (typeof data.node_id !== 'string' || data.node_id.length === 0) {
     throw new Error('GitHub API ไม่คืน repository node_id');
   }
@@ -152,13 +157,13 @@ export async function fetchRepositoryNodeId({ owner, repo }) {
 }
 
 /** fetch PR review ปัจจุบัน — อ่านใหม่ทุกครั้ง ไม่ใช้ cache (แบ่งหน้า per_page=100) */
-export async function githubFetchReview({ owner, repo, pr_id, review_id }) {
+export async function githubFetchReview({ owner, repo, pr_id, review_id, ghApiFn = ghApi }) {
   assertValidRepoSlug(owner, repo);
   if (!Number.isInteger(pr_id) || pr_id < 1) throw new Error(`pr_id ไม่ถูกต้อง: ${pr_id}`);
   if (!Number.isInteger(review_id) || review_id < 1) throw new Error(`review_id ไม่ถูกต้อง: ${review_id}`);
   let found = null;
   for (let page = 1; page <= 50; page += 1) {
-    const reviews = await ghApi(`repos/${owner}/${repo}/pulls/${pr_id}/reviews?per_page=100&page=${page}`);
+    const reviews = await ghApiFn(`repos/${owner}/${repo}/pulls/${pr_id}/reviews?per_page=100&page=${page}`);
     const list = Array.isArray(reviews) ? reviews : [];
     found = list.find((r) => r.id === review_id) ?? null;
     if (found || list.length < 100) break;
@@ -172,6 +177,6 @@ export async function githubFetchReview({ owner, repo, pr_id, review_id }) {
     author_login: found.user?.login ?? null,
     submitted_at: found.submitted_at ?? null,
     commit_id: found.commit_id ?? null,
-    repository_node_id: await fetchRepositoryNodeId({ owner, repo }),
+    repository_node_id: await fetchRepositoryNodeId({ owner, repo, ghApiFn }),
   };
 }

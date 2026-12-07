@@ -535,6 +535,22 @@ export async function runValidation(options = {}) {
   // 1) policy + mapping
   const { policy, error: policyError } = readPolicyFile(repoRoot, deps);
   if (policyError) return operational(policyError);
+  const trustedPolicyRef = options.trustedPolicyRef ?? process.env.API_WIKI_TRUSTED_POLICY_REF?.trim() ?? null;
+  if (trustedPolicyRef) {
+    const trustedRaw = gitOps.readFileAtCommit?.('docs/api/contract-policy.yml', trustedPolicyRef);
+    if (trustedRaw == null) {
+      invalid('policy_untrusted_change', `ไม่อาจอ่าน docs/api/contract-policy.yml ที่ trusted ref ${trustedPolicyRef}`);
+    } else {
+      try {
+        const trustedPolicy = deps.parseYaml(trustedRaw);
+        if (deps.policyDigest(trustedPolicy) !== deps.policyDigest(policy)) {
+          invalid('policy_untrusted_change', `docs/api/contract-policy.yml ใน checkout ไม่ตรงกับ trusted ref ${trustedPolicyRef}`);
+        }
+      } catch (err) {
+        invalid('policy_untrusted_change', `docs/api/contract-policy.yml ที่ ${trustedPolicyRef} เสียหาย: ${err.message}`);
+      }
+    }
+  }
   const { entries: mapEntries, unresolved_candidates: unresolvedCandidates, error: mapError } = readEndpointMapFile(repoRoot, deps);
   if (mapError) return operational(mapError);
 
@@ -730,7 +746,7 @@ export async function runValidation(options = {}) {
     const certValue = cert.state === 'present' ? cert.value : null;
     const currentMeaning = deps.meaningDigest(parsed.zone2Text);
     const currentPolicy = deps.policyDigest(policy);
-    const currentZone2 = { source_digest: fm.source_digest, meaning_digest: currentMeaning };
+    const currentZone2 = { source_digest: fm.source_digest, meaning_digest: currentMeaning, policy_digest: currentPolicy };
     if (!approvalByEndpoint[key]) approvalByEndpoint[key] = { md_sha256: er.mdSha256, meaning: null, evidence: {} };
 
     let certificationInput = null;
@@ -826,6 +842,7 @@ export async function runValidation(options = {}) {
             source_digest: fm.source_digest,
             meaning_digest: currentMeaning,
             evidence_digest: deps.evidenceDigest(r),
+            policy_digest: currentPolicy,
           },
           approvalRef: r.approval_ref,
           policy: policyForVerifier,
@@ -884,6 +901,8 @@ export async function runValidation(options = {}) {
       evidenceRecords.push({
         id: r.id,
         case_ids: r.case_ids ?? [],
+        scope: r.scope ?? null,
+        environment: r.environment ?? null,
         verdict: r.verdict,
         supersedes: r.supersedes ?? null,
         approval,
@@ -1019,7 +1038,7 @@ function collectZone2SignerHistory(relContract, currentParsed, gitOps, deps) {
 // ---- CLI --------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  const args = { repoRoot: null, contractsDir: null, noMutate: false, strictDiagrams: false, help: false };
+  const args = { repoRoot: null, contractsDir: null, trustedPolicyRef: null, noMutate: false, strictDiagrams: false, help: false };
   for (let i = 0; i < argv.length; i++) {
     // --root เป็นชื่อแทนของ --repo (ผู้เรียกภายนอก เช่น gate ของ workflow ใช้ --root)
     if (argv[i] === '--repo' || argv[i] === '--root') {
@@ -1028,6 +1047,9 @@ function parseArgs(argv) {
     } else if (argv[i] === '--contracts-dir') {
       if (i + 1 >= argv.length) throw new Error('--contracts-dir ต้องระบุพาธ');
       args.contractsDir = argv[++i];
+    } else if (argv[i] === '--trusted-policy-ref') {
+      if (i + 1 >= argv.length) throw new Error('--trusted-policy-ref ต้องระบุ git ref');
+      args.trustedPolicyRef = argv[++i];
     } else if (argv[i] === '--no-mutate') args.noMutate = true;
     else if (argv[i] === '--strict-diagrams') args.strictDiagrams = true;
     else if (argv[i] === '--help' || argv[i] === '-h') args.help = true;
@@ -1041,16 +1063,17 @@ export async function main(argv = process.argv.slice(2)) {
   try {
     args = parseArgs(argv);
   } catch (err) {
-    process.stderr.write(`validate: ${err.message}\nการใช้งาน: validate.mjs [--repo <root> | --root <root>] [--contracts-dir <dir>] [--no-mutate] [--strict-diagrams]\n`);
+    process.stderr.write(`validate: ${err.message}\nการใช้งาน: validate.mjs [--repo <root> | --root <root>] [--contracts-dir <dir>] [--trusted-policy-ref <ref>] [--no-mutate] [--strict-diagrams]\n`);
     process.exit(2);
   }
   if (args.help) {
     process.stdout.write(
-      'การใช้งาน: validate.mjs [--repo <root> | --root <root>] [--contracts-dir <dir>] [--no-mutate] [--strict-diagrams]\n' +
-        '  --repo, --root     รากของ repo (default: working directory ปัจจุบัน / process.cwd())\n' +
-        '  --contracts-dir    โฟลเดอร์เก็บสัญญา (default: docs/api/contracts)\n' +
-        '  --no-mutate        ไม่สร้าง stub/ไม่ refresh zone1 (โหมดตรวจอย่างเดียว — endpoint ที่ขาด MD จะเป็น invalid)\n' +
-        '  --strict-diagrams  ตรวจ syntax, @trace และห้าม external URL ในบล็อก mermaid ของ Sequence/Flow\n' +
+      'การใช้งาน: validate.mjs [--repo <root> | --root <root>] [--contracts-dir <dir>] [--trusted-policy-ref <ref>] [--no-mutate] [--strict-diagrams]\n' +
+        '  --repo, --root         รากของ repo (default: working directory ปัจจุบัน / process.cwd())\n' +
+        '  --contracts-dir        โฟลเดอร์เก็บสัญญา (default: docs/api/contracts)\n' +
+        '  --trusted-policy-ref   git ref ของ base branch สำหรับตรวจเทียบ docs/api/contract-policy.yml\n' +
+        '  --no-mutate            ไม่สร้าง stub/ไม่ refresh zone1 (โหมดตรวจอย่างเดียว — endpoint ที่ขาด MD จะเป็น invalid)\n' +
+        '  --strict-diagrams      ตรวจ syntax, @trace และห้าม external URL ในบล็อก mermaid ของ Sequence/Flow\n' +
         'รายงาน JSON ออกที่ stdout; exit 0=valid, 1=invalid, 2=operational error\n',
     );
     process.exit(0);
@@ -1060,6 +1083,7 @@ export async function main(argv = process.argv.slice(2)) {
     report = await runValidation({
       repoRoot: args.repoRoot || undefined,
       contractsDir: args.contractsDir || undefined,
+      trustedPolicyRef: args.trustedPolicyRef || undefined,
       mutate: !args.noMutate,
       strictDiagrams: args.strictDiagrams,
     });

@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractCi3, parseController, parseRoutesConfig } from '../../plugins/tmux-teams/skills/api-contract/lib/extract-ci3.mjs';
+import { extractAll } from '../../plugins/tmux-teams/skills/api-contract/scripts/extract.mjs';
 
 const ROUTES_PHP = `<?php
 defined('BASEPATH') OR exit('No direct script access allowed');
@@ -382,6 +383,14 @@ class Picture extends CI_Controller {
     const delPic = withPic.routes.find((r) => r.endpoint === 'ANY /Picture/deletePicture');
     assert.ok(delPic);
     assert.ok(delPic.files.includes('service/application/libraries/Upload_access.php'), 'require_once __DIR__/../libraries via helper chain ต้องอยู่ใน files');
+
+    // extractAll ต้องไม่ทิ้ง problems ของ CI3 (เช่น unsupported route syntax ใน routes.php)
+    writeFileSync(join(root, 'service/application/config/routes.php'), `<?php\n$route['api/(:any)'] = 'bad/route/deep';\n`);
+    const fullExtract = extractAll(root);
+    const svcApp = fullExtract.apps.find((a) => a.app_id === 'service');
+    assert.ok(svcApp);
+    assert.ok(Array.isArray(svcApp.problems) && svcApp.problems.length > 0, 'extractAll ต้องคง CI3 problems ไว้');
+    assert.ok(Array.isArray(svcApp.unresolved_registrations) && svcApp.unresolved_registrations.length > 0, 'extractAll ต้องส่ง CI3 problems เข้า unresolved_registrations');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

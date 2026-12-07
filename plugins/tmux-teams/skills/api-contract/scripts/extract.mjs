@@ -60,12 +60,17 @@ export function extractAll(repoRoot) {
       files: r.files,
       runtime_check: app.runtime_check,
     }));
+    const unresolvedRegistrations = [
+      ...(Array.isArray(app.unresolved_registrations) ? app.unresolved_registrations : []),
+      ...(Array.isArray(app.problems) ? app.problems : []),
+    ];
     apps.push({
       app_id: app.app_id,
       stack_kind: app.stack_kind,
       extractor_version: app.extractor_version,
       routes,
-      ...(app.unresolved_registrations ? { unresolved_registrations: app.unresolved_registrations } : {}),
+      ...(unresolvedRegistrations.length > 0 ? { unresolved_registrations: unresolvedRegistrations } : {}),
+      ...(Array.isArray(app.problems) && app.problems.length > 0 ? { problems: app.problems } : {}),
     });
   }
 

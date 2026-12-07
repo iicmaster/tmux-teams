@@ -1660,3 +1660,31 @@ test('validate + render real-git: symlink routes/api.php hash target bytes แ�
   });
   assert.equal(extSymRender.manifest.contracts[0].evidence_status, 'UNVERIFIED', 'symlink ชี้ออกนอก repo ต้อง fail closed เป็น UNVERIFIED');
 });
+
+test('validate real-git: --trusted-policy-ref ปฏิเสธ policy ที่ถูกแก้ใน checkout เมื่อเทียบกับ base ref', async (t) => {
+  const { execFileSync } = await import('node:child_process');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'git-trusted-policy-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const git = (args) => execFileSync('git', ['-C', work, ...args], { encoding: 'utf8' });
+
+  git(['init', '-b', 'main']);
+  git(['config', 'user.email', 'test@example.test']);
+  git(['config', 'user.name', 'Test']);
+  const contractRel = `docs/api/contracts/${contractRelPath({ app_id: 'api', method: 'GET', endpoint_id: endpointId({ app_id: 'api', domain: null, method: 'GET', path: '/' }) })}`;
+  fs.mkdirSync(path.dirname(path.join(work, contractRel)), { recursive: true });
+  fs.writeFileSync(path.join(work, 'docs', 'api', 'contract-policy.yml'), POLICY_YML);
+  fs.writeFileSync(path.join(work, 'docs', 'api', 'endpoint-map.yml'), 'entries:\n  - {app_id: api, endpoint: "GET /", status: active}\nunresolved_candidates: []\n');
+  fs.writeFileSync(path.join(work, 'extract.fixture.json'), JSON.stringify({ extractor_version: 'v1', apps: [{ app_id: 'api', stack_kind: 'laravel6', routes: [route('api', 'GET', '/')] }], spa_callers: [], observed_external: [] }));
+  fs.writeFileSync(path.join(work, contractRel), stubMd('api', 'GET /'));
+  git(['add', '.']);
+  git(['commit', '-m', 'base trusted policy']);
+
+  const okRep = await runValidation({ repoRoot: work, deps: await makeDeps(work), gitOps: defaultGitOps(work), trustedPolicyRef: 'main', mutate: false });
+  assert.equal(okRep.valid, true, JSON.stringify(okRep.findings));
+
+  // แก้ contract-policy.yml ใน checkout ให้ต่างจาก main → --trusted-policy-ref main ต้อง fail
+  fs.writeFileSync(path.join(work, 'docs', 'api', 'contract-policy.yml'), POLICY_YML.replace('U_kgDOChM-vA', 'U_kgDOAttacker'));
+  const badRep = await runValidation({ repoRoot: work, deps: await makeDeps(work), gitOps: defaultGitOps(work), trustedPolicyRef: 'main', mutate: false });
+  assert.equal(badRep.valid, false);
+  assert.ok(badRep.findings.some((f) => f.code === 'policy_untrusted_change'));
+});

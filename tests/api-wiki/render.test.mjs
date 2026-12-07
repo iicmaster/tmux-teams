@@ -21,7 +21,7 @@ import {
 import { meaningDigest, policyDigest, evidenceDigest } from '../../plugins/tmux-teams/skills/api-contract/lib/canonical.mjs';
 import { payloadDigest } from '../../plugins/tmux-teams/skills/api-contract/lib/approval-github.mjs';
 import { PAYLOAD_SCHEMA_VERSION } from '../../plugins/tmux-teams/skills/api-contract/scripts/payload.mjs';
-import { computeInventoryDigest, stableStringify, renderMarkdownToHtml, BODY_HEADINGS as RENDERER_BODY_HEADINGS } from '../../plugins/tmux-teams/skills/api-wiki/lib/render-page.mjs';
+import { computeInventoryDigest, evaluateEvidenceStatus, stableStringify, renderMarkdownToHtml, BODY_HEADINGS as RENDERER_BODY_HEADINGS } from '../../plugins/tmux-teams/skills/api-wiki/lib/render-page.mjs';
 import { BODY_HEADINGS as SCHEMA_BODY_HEADINGS } from '../../plugins/tmux-teams/skills/api-contract/lib/contract-schema.mjs';
 import {
   findHeadingListDuplicates,
@@ -576,6 +576,9 @@ async function withEnv(vars, fn) {
   }
 }
 
+const repoToolsTest = (name, fn) =>
+  test(name, (t) => withEnv({ API_WIKI_ALLOW_REPO_TOOLS: '1' }, () => fn(t)));
+
 /** ผูก tools จริงของเครื่องนี้เข้า fixture (symlink — ไม่ copy 366MB) */
 function linkRealTools(repo) {
   const target = path.join(repo, '.cache', 'api-contract');
@@ -606,7 +609,7 @@ function sectionHtml(html, heading) {
   return html.slice(start, next < 0 ? html.length : next);
 }
 
-test('render: engine ที่ใช้จริงถูกบันทึกลง manifest (ondine เป็นตัวหลัก)', async () => {
+repoToolsTest('render: engine ที่ใช้จริงถูกบันทึกลง manifest (ondine เป็นตัวหลัก)', async () => {
   const repo = makeRepo();
   if (HAS_REAL_ONDINE) linkRealTools(repo);
   else installFakeTools(repo, { ondine: 'ok', location: 'agents' });
@@ -646,7 +649,7 @@ test('render: engine ที่ใช้จริงถูกบันทึก�
   assert.ok(!/role="[^"]*"[^>]*role="/.test(svg), 'ห้ามมี attribute role ซ้ำสองตัว');
 });
 
-test('render: engine หลักล้มแต่ตัวสำรองสำเร็จ → มี warning และ build ไม่ล้ม (เปิด fallback ด้วย env var)', async () => {
+repoToolsTest('render: engine หลักล้มแต่ตัวสำรองสำเร็จ → มี warning และ build ไม่ล้ม (เปิด fallback ด้วย env var)', async () => {
   const repo = makeRepo();
   installFakeTools(repo, { ondine: 'broken', mermaid: 'ok' });
   const endpoint = 'GET /fallback';
@@ -702,7 +705,7 @@ test('render: engine หลักล้มแต่ตัวสำรองส�
   assert.equal(`sha256:${sha256(extractFirstSvg(html))}`, contract.diagrams.Sequence.svg_digest);
 });
 
-test('render: ทั้งสอง engine ล้ม → build ล้ม และ output เดิมไม่ถูกแตะ', async () => {
+repoToolsTest('render: ทั้งสอง engine ล้ม → build ล้ม และ output เดิมไม่ถูกแตะ', async () => {
   const repo = makeRepo();
   // รอบแรก: สร้าง output ที่มีอยู่แล้ว (ไม่มี diagram = ไม่ต้องมี engine)
   const firstEndpoint = 'GET /first';
@@ -746,7 +749,7 @@ test('render: ทั้งสอง engine ล้ม → build ล้ม แล�
 // → CI ติดตั้งเองได้) แต่ต้องรองรับตำแหน่งเดิม .cache/api-contract/tools ด้วย
 // เลือกที่เดียวเท่านั้น (ไม่ผสมสองที่) และต้องรายงานได้ว่าเลือกอันไหน — ไม่ fallback เงียบๆ
 
-test('tools root: มี .agents/tools → เลือก .agents/tools และรายงานลง manifest', async () => {
+repoToolsTest('tools root: มี .agents/tools → เลือก .agents/tools และรายงานลง manifest', async () => {
   const repo = makeRepo();
   installFakeTools(repo, { ondine: 'ok', location: 'agents' });
   const endpoint = 'GET /tools-agents';
@@ -772,7 +775,7 @@ test('tools root: มี .agents/tools → เลือก .agents/tools แล�
   assert.equal(manifest.contracts[0].diagrams.Sequence.engine, 'ondine', 'engine ต้องมาจากตำแหน่งที่เลือก');
 });
 
-test('tools root: ไม่มี .agents/tools → เลือก .cache/api-contract/tools (ตำแหน่งเดิม) และรายงานว่าเลือกอันไหน', async () => {
+repoToolsTest('tools root: ไม่มี .agents/tools → เลือก .cache/api-contract/tools (ตำแหน่งเดิม) และรายงานว่าเลือกอันไหน', async () => {
   const repo = makeRepo();
   installFakeTools(repo, { ondine: 'ok', location: 'cache' });
   const endpoint = 'GET /tools-cache';
@@ -792,7 +795,7 @@ test('tools root: ไม่มี .agents/tools → เลือก .cache/api-c
   assert.equal(manifest.contracts[0].diagrams.Sequence.engine, 'ondine');
 });
 
-test('tools root: ไม่มีที่ไหนเลย → ชี้ไปที่ .agents/tools (ตำแหน่งที่ CI ติดตั้ง) พร้อมคำสั่งติดตั้ง', () => {
+repoToolsTest('tools root: ไม่มีที่ไหนเลย → ชี้ไปที่ .agents/tools (ตำแหน่งที่ CI ติดตั้ง) พร้อมคำสั่งติดตั้ง', () => {
   const repo = makeRepo(); // ไม่มีเครื่องมือที่ไหนเลย
   const resolved = resolveToolsRoot(repo);
   assert.equal(resolved.id, 'agents', 'ตำแหน่งหลักคือ .agents/tools (ที่ commit ได้)');
@@ -801,7 +804,7 @@ test('tools root: ไม่มีที่ไหนเลย → ชี้ไป
   assert.equal(toolsInstallHint(repo), 'npm ci --prefix .agents/tools');
 });
 
-test('tools root: มีทั้งสองตำแหน่ง → เลือก .agents/tools เสมอ (ตำแหน่งที่ commit ได้มาก่อน)', async () => {
+repoToolsTest('tools root: มีทั้งสองตำแหน่ง → เลือก .agents/tools เสมอ (ตำแหน่งที่ commit ได้มาก่อน)', async () => {
   const repo = makeRepo();
   installFakeTools(repo, { ondine: 'ok', location: 'agents' });
   installFakeTools(repo, { ondine: 'ok', location: 'cache' });
@@ -815,7 +818,7 @@ test('tools root: มีทั้งสองตำแหน่ง → เลื
 // เคสนี้คือช่องโหว่เดิมที่ทำให้ CI ล้มเสมอ (tools อยู่ใต้ .cache/ ที่ถูก gitignore
 // → ใน CI ไม่มี engine) — ข้อความต้องบอกว่าติดตั้งอะไรไม่ได้ ไม่ใช่แค่ error กลไก
 
-test('render: ไม่มี engine เลย → build ล้ม พร้อมข้อความวินิจฉัยว่าติดตั้งอะไรไม่ได้', async () => {
+repoToolsTest('render: ไม่มี engine เลย → build ล้ม พร้อมข้อความวินิจฉัยว่าติดตั้งอะไรไม่ได้', async () => {
   const repo = makeRepo();
   // รอบแรก: สร้าง output ที่มีอยู่แล้ว (ไม่มี diagram = ไม่ต้องมี engine)
   const firstEndpoint = 'GET /no-engine-first';
@@ -1124,7 +1127,7 @@ test('render: หน้าทุกหน้ามี <link rel="icon" href="dat
   );
 });
 
-test('render: SVG ของ ondine มี class ที่กฎ CSS ใช้แยกธีมจริง (svg.ondine)', async () => {
+repoToolsTest('render: SVG ของ ondine มี class ที่กฎ CSS ใช้แยกธีมจริง (svg.ondine)', async () => {
   const repo = makeRepo();
   if (HAS_REAL_ONDINE) linkRealTools(repo);
   else installFakeTools(repo, { ondine: 'ok', location: 'agents' });
@@ -1185,7 +1188,7 @@ test('fallback (T10): ชื่อ env var คงที่ และเปิด
   assert.equal(mermaidFallbackEnabled({}), false, 'ไม่ได้ตั้ง = ปิด');
 });
 
-test('fallback (T10): ปกติ (ไม่ตั้ง env) → ไม่เรียก mermaid-cli เลย และ build ล้มพร้อมบอกวิธีเปิด fallback', async () => {
+repoToolsTest('fallback (T10): ปกติ (ไม่ตั้ง env) → ไม่เรียก mermaid-cli เลย และ build ล้มพร้อมบอกวิธีเปิด fallback', async () => {
   const repo = makeRepo();
   const { tools } = installFakeTools(repo, { ondine: 'broken', mermaid: 'ok' });
   const endpoint = 'GET /opt-in-off';
@@ -1221,7 +1224,7 @@ test('fallback (T10): ปกติ (ไม่ตั้ง env) → ไม่เ�
   assert.match(result.error, /=1/, 'ต้องบอกค่าที่ต้องตั้ง');
 });
 
-test('fallback (T10): ค่าผิดของ env var (0/false/ว่าง) = ปิดเหมือนไม่ได้ตั้ง → ไม่เรียก mermaid-cli', async () => {
+repoToolsTest('fallback (T10): ค่าผิดของ env var (0/false/ว่าง) = ปิดเหมือนไม่ได้ตั้ง → ไม่เรียก mermaid-cli', async () => {
   const repo = makeRepo();
   installFakeTools(repo, { ondine: 'broken', mermaid: 'ok' });
   const endpoint = 'GET /opt-in-bad-value';
@@ -1242,7 +1245,7 @@ test('fallback (T10): ค่าผิดของ env var (0/false/ว่าง)
   }
 });
 
-test('fallback (T10): เปิด fallback ไว้แล้ว engine หลักสำเร็จ → ใช้ engine หลักอย่างเดียว ไม่เรียก mermaid-cli', async () => {
+repoToolsTest('fallback (T10): เปิด fallback ไว้แล้ว engine หลักสำเร็จ → ใช้ engine หลักอย่างเดียว ไม่เรียก mermaid-cli', async () => {
   const repo = makeRepo();
   installFakeTools(repo, { ondine: 'ok', mermaid: 'ok' });
   const endpoint = 'GET /opt-in-primary-ok';
@@ -1268,7 +1271,7 @@ test('fallback (T10): เปิด fallback ไว้แล้ว engine หล�
   );
 });
 
-test('fallback (T10): ไม่มี engine เลย + fallback ปิด → build ล้ม พร้อมบอกว่าจะเปิด fallback ยังไง', async () => {
+repoToolsTest('fallback (T10): ไม่มี engine เลย + fallback ปิด → build ล้ม พร้อมบอกว่าจะเปิด fallback ยังไง', async () => {
   const repo = makeRepo(); // ไม่ติดตั้งเครื่องมือที่ไหนเลย
   const endpoint = 'GET /opt-in-no-engine';
   writeEndpoint(repo, 'api', endpoint, contractMd({
@@ -1286,7 +1289,7 @@ test('fallback (T10): ไม่มี engine เลย + fallback ปิด → 
   assert.match(result.error, /API_WIKI_MERMAID_FALLBACK/, 'ต้องบอกว่าจะเปิด fallback ยังไง');
 });
 
-test('fallback (T10): เปิด fallback แล้วยังไม่มี engine → build ล้มพร้อมบอกว่าต้องติดตั้งอะไร', async () => {
+repoToolsTest('fallback (T10): เปิด fallback แล้วยังไม่มี engine → build ล้มพร้อมบอกว่าต้องติดตั้งอะไร', async () => {
   const repo = makeRepo(); // ไม่ติดตั้งเครื่องมือที่ไหนเลย
   const endpoint = 'GET /opt-in-no-engine-on';
   writeEndpoint(repo, 'api', endpoint, contractMd({
@@ -1310,7 +1313,7 @@ test('fallback (T10): เปิด fallback แล้วยังไม่มี
 //   - engine สำรอง (mermaid-cli) อยู่ที่ .agents/tools-fallback (แพ็กเกจแยก ติดตั้งเองเมื่อจำเป็น)
 //   - เลือกตำแหน่ง "ที่เดียวต่อ engine" และรายงานว่าเลือกอันไหน (ไม่ fallback เงียบๆ)
 
-test('T11: engine สองตัวอยู่คนละแพ็กเกจ → manifest รายงานตำแหน่งของแต่ละ engine + คำสั่งติดตั้งที่ถูก', async () => {
+repoToolsTest('T11: engine สองตัวอยู่คนละแพ็กเกจ → manifest รายงานตำแหน่งของแต่ละ engine + คำสั่งติดตั้งที่ถูก', async () => {
   const repo = makeRepo();
   installFakeTools(repo, { ondine: 'ok', location: 'agents' });
   installFakeTools(repo, { mermaid: 'ok', location: 'fallback' });
@@ -1341,7 +1344,7 @@ test('T11: engine สองตัวอยู่คนละแพ็กเก�
   assert.equal(manifest.contracts[0].diagrams.Sequence.engine, 'ondine');
 });
 
-test('T11: ไม่มี engine เลย → ข้อความต้องแยกคำสั่งติดตั้งของแต่ละ engine (fallback ปิด = บอกแค่ของ engine หลัก)', async () => {
+repoToolsTest('T11: ไม่มี engine เลย → ข้อความต้องแยกคำสั่งติดตั้งของแต่ละ engine (fallback ปิด = บอกแค่ของ engine หลัก)', async () => {
   const repo = makeRepo();
   const endpoint = 'GET /split-no-engine';
   writeEndpoint(repo, 'api', endpoint, contractMd({
@@ -1358,7 +1361,7 @@ test('T11: ไม่มี engine เลย → ข้อความต้อ�
     'fallback ปิด → อย่าพูดถึงแพ็กเกจที่ผู้ใช้ยังไม่ได้เปิดใช้');
 });
 
-test('T11: เปิด fallback แต่ยังไม่ได้ติดตั้ง mermaid-cli → ต้องบอกคำสั่งติดตั้งของแพ็กเกจสำรอง', async () => {
+repoToolsTest('T11: เปิด fallback แต่ยังไม่ได้ติดตั้ง mermaid-cli → ต้องบอกคำสั่งติดตั้งของแพ็กเกจสำรอง', async () => {
   const repo = makeRepo();
   // engine หลักพังจริง + ไม่มี mermaid-cli ติดตั้งไว้ที่ไหนเลย
   installFakeTools(repo, { ondine: 'broken', mermaid: 'missing', location: 'agents' });
@@ -1377,7 +1380,7 @@ test('T11: เปิด fallback แต่ยังไม่ได้ติด�
     'ต้องบอกคำสั่งติดตั้งที่ถูกของ engine สำรอง (ไม่ใช่ของ engine หลัก)');
 });
 
-test('T11: manifest บอกสถานะ fallback ของรอบนั้น (ปิด/เปิด) + ชื่อ env var', async () => {
+repoToolsTest('T11: manifest บอกสถานะ fallback ของรอบนั้น (ปิด/เปิด) + ชื่อ env var', async () => {
   const repo = makeRepo();
   installFakeTools(repo, { ondine: 'ok', location: 'agents' });
   const endpoint = 'GET /split-fallback-state';
@@ -1777,6 +1780,111 @@ test('Round-2 security/sanitizer regressions: API_WIKI_TOOLS_DIR lock, inspectSv
   const parenRes = checkStrictDiagrams(parenFlow);
   assert.equal(parenRes.ok, false);
   assert.ok(parenRes.errors.some((e) => /วงเล็บ/.test(e)), parenRes.errors.join(' | '));
+});
+
+test('PR #124 regressions: fail-closed repo tools default, cross-scope PASS blocked, และ supersedes integrity', async (t) => {
+  // 1) ค่าเริ่มต้น (ไม่ตั้ง API_WIKI_ALLOW_REPO_TOOLS) ห้ามโหลด .agents/tools จาก repo เป้าหมาย
+  const untrustedRepo = makeRepo();
+  installFakeTools(untrustedRepo, { ondine: 'ok', location: 'agents' });
+  const prevTools = process.env.API_WIKI_TOOLS_DIR;
+  const prevAllow = process.env.API_WIKI_ALLOW_REPO_TOOLS;
+  delete process.env.API_WIKI_TOOLS_DIR;
+  delete process.env.API_WIKI_ALLOW_REPO_TOOLS;
+  try {
+    const resolved = resolveToolsRoot(untrustedRepo, 'ondine');
+    assert.equal(resolved.id, 'bundled', 'default ต้องไม่อ่าน .agents/tools จาก target repo');
+  } finally {
+    if (prevTools !== undefined) process.env.API_WIKI_TOOLS_DIR = prevTools;
+    if (prevAllow !== undefined) process.env.API_WIKI_ALLOW_REPO_TOOLS = prevAllow;
+  }
+
+  // 2) cross-scope/environment PASS merge ต้องไม่ผ่าน (ต้องครบใน scope/environment เดียวกัน)
+  const cur = {
+    source_digest: 'sha256:1',
+    meaning_digest: 'sha256:2',
+    test_digest: 'sha256:3',
+    bruno_digest: null,
+    policy_digest: 'sha256:4',
+  };
+  const mkRec = (id, over = {}) => ({
+    id,
+    scope: 'ci',
+    environment: 'ci',
+    case_ids: ['TC-1'],
+    verdict: 'pass',
+    supersedes: null,
+    approval: { state: 'valid' },
+    artifactVerified: true,
+    ...cur,
+    ...over,
+  });
+  const crossScope = evaluateEvidenceStatus({
+    records: [
+      mkRec('ev-ci', { scope: 'ci', environment: 'ci', case_ids: ['TC-1'] }),
+      mkRec('ev-stg', { scope: 'staging', environment: 'staging', case_ids: ['TC-2'] }),
+    ],
+    current: cur,
+    requiredCaseIds: ['TC-1', 'TC-2'],
+  });
+  assert.equal(crossScope.status, 'PENDING');
+
+  const sameScope = evaluateEvidenceStatus({
+    records: [
+      mkRec('ev-ci-1', { scope: 'ci', environment: 'ci', case_ids: ['TC-1'] }),
+      mkRec('ev-ci-2', { scope: 'ci', environment: 'ci', case_ids: ['TC-2'] }),
+    ],
+    current: cur,
+    requiredCaseIds: ['TC-1', 'TC-2'],
+  });
+  assert.equal(sameScope.status, 'PASS');
+
+  // 3) self/cycle/unverified supersedes ห้ามกลบ FAIL; superseder ที่ผ่านและ valid ต้องล้าง old UNVERIFIED ด้วย
+  assert.equal(
+    evaluateEvidenceStatus({
+      records: [
+        mkRec('ev-fail', { verdict: 'fail', supersedes: 'ev-fail' }),
+        mkRec('ev-pass', { case_ids: ['TC-1'] }),
+      ],
+      current: cur,
+      requiredCaseIds: ['TC-1'],
+    }).status,
+    'FAIL',
+  );
+  assert.equal(
+    evaluateEvidenceStatus({
+      records: [
+        mkRec('ev-1', { verdict: 'fail', supersedes: 'ev-2' }),
+        mkRec('ev-2', { verdict: 'fail', supersedes: 'ev-1' }),
+        mkRec('ev-3', { case_ids: ['TC-1'] }),
+      ],
+      current: cur,
+      requiredCaseIds: ['TC-1'],
+    }).status,
+    'FAIL',
+  );
+  assert.equal(
+    evaluateEvidenceStatus({
+      records: [
+        mkRec('ev-fail', { verdict: 'fail' }),
+        mkRec('ev-bad-sup', { supersedes: 'ev-fail', approval: { state: 'approval_unverified' } }),
+        mkRec('ev-pass', { case_ids: ['TC-1'] }),
+      ],
+      current: cur,
+      requiredCaseIds: ['TC-1'],
+    }).status,
+    'FAIL',
+  );
+  assert.equal(
+    evaluateEvidenceStatus({
+      records: [
+        mkRec('ev-old-unv', { approval: { state: 'approval_unverified' }, artifactVerified: false }),
+        mkRec('ev-new', { supersedes: 'ev-old-unv', case_ids: ['TC-1'] }),
+      ],
+      current: cur,
+      requiredCaseIds: ['TC-1'],
+    }).status,
+    'PASS',
+  );
 });
 
 // ---- helper ------------------------------------------------------------------------

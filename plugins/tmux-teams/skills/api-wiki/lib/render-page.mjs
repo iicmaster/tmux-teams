@@ -163,12 +163,33 @@ export function evaluateEvidenceStatus(input) {
     (current.test_digest == null || r.test_digest === current.test_digest) &&
     (current.bruno_digest == null || r.bruno_digest === current.bruno_digest);
 
-  // superseded = มี record ใหม่กว่าที่ supersedes ชี้มาที่ id นี้
-  const supersededIds = new Set(records.filter((r) => r.supersedes).map((r) => r.supersedes));
+  // superseded = มี record ใหม่กว่าที่ผ่าน approval + artifactVerified ชี้มา (ห้ามชี้ตัวเอง/วงจร/target ไม่มีจริง)
+  const byId = new Map();
+  for (const r of records) {
+    if (r?.id != null && !byId.has(r.id)) byId.set(r.id, r);
+  }
+  const hasCycleFrom = (startRecord) => {
+    const seen = new Set([startRecord.id]);
+    let cur = startRecord;
+    while (cur?.supersedes) {
+      if (seen.has(cur.supersedes)) return true;
+      seen.add(cur.supersedes);
+      cur = byId.get(cur.supersedes);
+    }
+    return false;
+  };
+  const supersededIds = new Set();
+  for (const r of records) {
+    if (!r.supersedes || r.supersedes === r.id) continue;
+    if (r.approval?.state !== 'valid' || r.artifactVerified === false) continue;
+    if (!byId.has(r.supersedes)) continue;
+    if (hasCycleFrom(r)) continue;
+    supersededIds.add(r.supersedes);
+  }
 
   const judgingFails = records.filter((r) => r.verdict === 'fail' && !supersededIds.has(r.id));
   const unverified = records.filter(
-    (r) => r.approval?.state !== 'valid' || r.artifactVerified === false,
+    (r) => !supersededIds.has(r.id) && (r.approval?.state !== 'valid' || r.artifactVerified === false),
   );
   const staleRecords = records.filter(
     (r) => !supersededIds.has(r.id) && (!isCurrent(r) || !currentTestBruno(r)),
@@ -203,13 +224,42 @@ export function evaluateEvidenceStatus(input) {
     reasons.push('ไม่ทราบ required case set ของ scope นี้ จึงพิสูจน์ความครบของหลักฐานไม่ได้');
     return { status: 'PENDING', reasons };
   }
+  const hasTargetScope = input.targetScope != null;
+  const hasTargetEnv = input.targetEnvironment != null;
+  const scopedPasses = currentPasses.filter(
+    (r) =>
+      (!hasTargetScope || r.scope === input.targetScope) &&
+      (!hasTargetEnv || r.environment === input.targetEnvironment),
+  );
+  if (scopedPasses.length === 0) {
+    reasons.push(
+      hasTargetScope || hasTargetEnv
+        ? 'ยังไม่มี pass ปัจจุบันใน scope/environment เป้าหมาย'
+        : 'ยังไม่มี pass ปัจจุบันของ digest ปัจจุบัน',
+    );
+    return { status: 'PENDING', reasons };
+  }
   const required = new Set(input.requiredCaseIds);
-  const covered = new Set();
-  for (const r of currentPasses) for (const c of r.case_ids || []) covered.add(c);
-  const missing = [...required].filter((c) => !covered.has(c));
-  if (missing.length > 0 || currentPasses.length === 0) {
-    if (missing.length > 0) reasons.push(`case ที่ยังไม่มี pass ปัจจุบัน: ${missing.join(', ')}`);
-    if (currentPasses.length === 0) reasons.push('ยังไม่มี pass ปัจจุบันของ digest ปัจจุบัน');
+  const byScopeEnv = new Map();
+  for (const r of scopedPasses) {
+    const scopeKey = JSON.stringify([r.scope ?? null, r.environment ?? null]);
+    if (!byScopeEnv.has(scopeKey)) byScopeEnv.set(scopeKey, new Set());
+    const covered = byScopeEnv.get(scopeKey);
+    for (const c of r.case_ids || []) covered.add(c);
+  }
+  let allCoveredInSingleScope = false;
+  let bestCovered = new Set();
+  for (const covered of byScopeEnv.values()) {
+    const missingInGroup = [...required].filter((c) => !covered.has(c));
+    if (missingInGroup.length === 0) {
+      allCoveredInSingleScope = true;
+      break;
+    }
+    if (covered.size > bestCovered.size) bestCovered = covered;
+  }
+  if (!allCoveredInSingleScope) {
+    const missing = [...required].filter((c) => !bestCovered.has(c));
+    reasons.push(`case ที่ยังไม่มี pass ปัจจุบันใน scope/environment เดียวกัน: ${missing.join(', ')}`);
     return { status: 'PENDING', reasons };
   }
   return { status: 'PASS', reasons: [] };

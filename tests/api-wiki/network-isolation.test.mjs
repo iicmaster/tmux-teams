@@ -1,13 +1,12 @@
-// network-isolation.test.mjs — พิสูจน์ว่า engine เรนเดอร์ diagram ไม่ต้องต่อเน็ต
+// network-isolation.test.mjs — พิสูจน์ sandbox/interceptor harness ของ engine หลัก (ondine)
 // (เงื่อนไข 1 ของสเปก dual-diagram-engine — "พิสูจน์" ไม่ใช่ "grep แล้วไม่เจอ")
 //
-// วิธีพิสูจน์ — 2 ชั้น และทั้งสองชั้นต้องพิสูจน์ "ตัวเอง" ด้วย control experiment:
-//   ชั้นที่ 1 (หลัก) ตัดเน็ตที่ระดับ Node runtime ก่อนโหลด engine
-//     patch: globalThis.fetch · net.connect · net.createConnection · net.Socket.prototype.connect
-//            http.request · http.get · https.request · https.get
-//            dns.lookup · dns.resolve · dns.resolve4 · dns.resolve6
-//            dns.promises.lookup · dns.promises.resolve · dgram.createSocket · dgram.createUDPSocket
-//   ชั้นที่ 2 (เสริม) ตัดเน็ตที่ระดับ OS (macOS sandbox-exec) — ครอบคลุม process ลูกด้วย
+// ข้อจำกัดและขอบเขตของการพิสูจน์ (เปิดเผยตรงไปตรงมา):
+//   - ในสภาพแวดล้อมที่ไม่ได้ติดตั้ง ondine จริง จะใช้ synthetic in-process Ondine mock เพื่อทดสอบว่า
+//     resolver และ in-process harness จับการต่อเน็ต/spawn ได้จริง; หากมี pinned ondine ให้กำหนด API_WIKI_TOOLS_DIR
+//     เพื่อรันกับ engine จริง
+//   - ชั้นที่ 1 (หลัก) ตัดทั้ง Node network APIs และ child_process (spawn/execFile/fork) ก่อนโหลด diagrams.mjs
+//   - ชั้นที่ 2 (เสริมเฉพาะ macOS) ตัดเน็ตระดับ OS ผ่าน sandbox-exec (Linux CI ไม่มี sandbox-exec จึงรันเฉพาะชั้นที่ 1)
 //
 // หลักฐานว่าการตัด "บังคับจริง" = control experiment แบบจับคู่ (paired control):
 //   ก่อน patch  → ยิง HTTP จริงไป local server ต้องได้ 200 (พิสูจน์ว่าเครื่องยิงเน็ตได้จริง)
@@ -29,9 +28,12 @@ import dgram from 'node:dgram';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+const require = createRequire(import.meta.url);
+const cpCjs = require('node:child_process');
 const execFileAsync = promisify(execFile);
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -162,6 +164,14 @@ const PATCH_TARGETS = [
   { label: 'dgram.createUDPSocket', obj: dgram, key: 'createUDPSocket' },
 ];
 
+const CP_PATCH_TARGETS = [
+  { label: 'child_process.spawn', key: 'spawn' },
+  { label: 'child_process.spawnSync', key: 'spawnSync' },
+  { label: 'child_process.execFile', key: 'execFile' },
+  { label: 'child_process.execFileSync', key: 'execFileSync' },
+  { label: 'child_process.fork', key: 'fork' },
+];
+
 const originals = new Map();
 
 function installPatches() {
@@ -174,6 +184,21 @@ function installPatches() {
 function restorePatches() {
   for (const [t, original] of originals) t.obj[t.key] = original;
   originals.clear();
+}
+
+async function withChildProcessBlocked(fn) {
+  const saved = [];
+  for (const t of CP_PATCH_TARGETS) {
+    saved.push([t.key, cpCjs[t.key]]);
+    cpCjs[t.key] = blocker(t.label);
+  }
+  syncBuiltinESMExports();
+  try {
+    return await fn();
+  } finally {
+    for (const [key, orig] of saved) cpCjs[key] = orig;
+    syncBuiltinESMExports();
+  }
 }
 
 // ─── helper ───────────────────────────────────────────────────────────────────
@@ -234,7 +259,10 @@ function makeTmpDir(prefix) {
   return dir;
 }
 
+let savedAllowRepoTools;
 before(async () => {
+  savedAllowRepoTools = process.env.API_WIKI_ALLOW_REPO_TOOLS;
+  process.env.API_WIKI_ALLOW_REPO_TOOLS = '1';
   // 1) เปิด local server ก่อน patch — server.listen(0, '127.0.0.1') เรียก dns.lookup
   //    ถ้า patch ก่อน ขั้นนี้จะพัง (เจอในการทดลอง) จึงต้องเปิดก่อนแล้วค่อย patch
   localServer = http.createServer((req, res) => {
@@ -268,6 +296,8 @@ before(async () => {
 
 after(async () => {
   restorePatches();
+  if (savedAllowRepoTools === undefined) delete process.env.API_WIKI_ALLOW_REPO_TOOLS;
+  else process.env.API_WIKI_ALLOW_REPO_TOOLS = savedAllowRepoTools;
   if (localServer) {
     await new Promise((resolve) => localServer.close(resolve));
     localServer = null;
@@ -414,38 +444,43 @@ test('B1 harness: เรนเดอร์ diagram จาก fixture ผ่า�
   assert.ok(diagrams.length >= 1, 'ไม่พบ diagram จริงใน docs/api/contracts — พิสูจน์ไม่ได้');
   t.diagnostic(`พบ diagram จริง ${diagrams.length} ภาพจาก ${new Set(diagrams.map((d) => d.file)).size} ไฟล์`);
 
-  for (const d of diagrams) {
-    const before = trips.length;
-    const result = await engine.renderOndine(fixtureRoot, d.source, { title: d.file, descr: d.kind });
-    assert.equal(result.ok, true, `${d.file} (${d.kind}) เรนเดอร์ไม่สำเร็จ: ${result.error}`);
-    assert.match(result.svg, /<svg[\s>]/i, `${d.file} (${d.kind}) ผลลัพธ์ไม่ใช่ SVG`);
-    assert.ok(result.svg.length > 500, `${d.file} (${d.kind}) SVG สั้นผิดปกติ (${result.svg.length})`);
-    const remoteRefs = [...result.svg.matchAll(/(?:href|src|xlink:href)\s*=\s*"(?:https?:)?\/\/[^"]*"/gi)];
-    assert.equal(remoteRefs.length, 0, `${d.file} (${d.kind}) SVG มีการอ้างอิงภายนอก`);
-    assert.equal(trips.length, before, `${d.file} (${d.kind}) มีการเรียกเน็ตระหว่างเรนเดอร์: ${JSON.stringify(trips.slice(before))}`);
-  }
+  await withChildProcessBlocked(async () => {
+    for (const d of diagrams) {
+      const before = trips.length;
+      const result = await engine.renderOndine(fixtureRoot, d.source, { title: d.file, descr: d.kind });
+      assert.equal(result.ok, true, `${d.file} (${d.kind}) เรนเดอร์ไม่สำเร็จ: ${result.error}`);
+      assert.match(result.svg, /<svg[\s>]/i, `${d.file} (${d.kind}) ผลลัพธ์ไม่ใช่ SVG`);
+      assert.ok(result.svg.length > 500, `${d.file} (${d.kind}) SVG สั้นผิดปกติ (${result.svg.length})`);
+      const remoteRefs = [...result.svg.matchAll(/(?:href|src|xlink:href)\s*=\s*"(?:https?:)?\/\/[^"]*"/gi)];
+      assert.equal(remoteRefs.length, 0, `${d.file} (${d.kind}) SVG มีการอ้างอิงภายนอก`);
+      assert.equal(trips.length, before, `${d.file} (${d.kind}) มีการเรียกเน็ต/child_process ระหว่างเรนเดอร์: ${JSON.stringify(trips.slice(before))}`);
+    }
 
-  // canary: ยืนยันว่าตัวบันทึกยังทำงานอยู่หลังเรนเดอร์ (กันกรณี recorder ตายเงียบ ๆ
-  // ซึ่งจะทำให้ "ไม่มีการเรียก" เป็นข้อสรุปที่ไม่มีความหมาย)
-  const afterRender = trips.length;
-  await expectBlocked(() => fetch('https://example.com/canary'));
-  assert.equal(trips.length, afterRender + 1, 'canary ต้องถูกบันทึก — แปลว่าตัวบันทึกยังทำงานอยู่');
-  assert.equal(trips.at(-1).label, 'globalThis.fetch');
+    // canary: ยืนยันว่าตัวบันทึกยังทำงานอยู่หลังเรนเดอร์ทั้ง network และ child_process
+    const afterRender = trips.length;
+    await expectBlocked(() => fetch('https://example.com/canary'));
+    assert.equal(trips.length, afterRender + 1, 'canary ต้องถูกบันทึก — แปลว่าตัวบันทึกยังทำงานอยู่');
+    assert.equal(trips.at(-1).label, 'globalThis.fetch');
+    await expectBlocked(() => cpCjs.execFileSync('echo', ['hi']));
+    assert.equal(trips.at(-1).label, 'child_process.execFileSync');
+  });
 });
 
-test('B2 harness: renderDiagram เลือก ondine ก่อน fallback และไม่ต่อเน็ตตอนเลือก engine', async (t) => {
+test('B2 harness: renderDiagram เลือก ondine ก่อน fallback และไม่ต่อเน็ต/spawn ตอนเลือก engine', async (t) => {
   if (!needOndine(t)) return;
   const fixtureRoot = getFixtureRoot();
   const diagrams = collectRealDiagrams();
   assert.ok(diagrams.length >= 1);
   const target = diagrams[0];
-  const before = trips.length;
-  const result = await engine.renderDiagram(fixtureRoot, target.source, { title: target.file, descr: target.kind });
-  assert.equal(result.ok, true, `renderDiagram ล้ม: ${result.error}`);
-  assert.equal(result.engine, 'ondine', 'ตัวหลักต้องเป็น ondine');
-  assert.equal(result.engine_fallback, false, 'ไม่ควรตกไปใช้ตัวสำรอง');
-  assert.equal(trips.length, before, 'renderDiagram มีการเรียกเน็ตระหว่างเลือก/เรนเดอร์ engine');
-  t.diagnostic(`engine = ${result.engine}, fallback = ${result.engine_fallback}, digest = ${result.digest}`);
+  await withChildProcessBlocked(async () => {
+    const before = trips.length;
+    const result = await engine.renderDiagram(fixtureRoot, target.source, { title: target.file, descr: target.kind });
+    assert.equal(result.ok, true, `renderDiagram ล้ม: ${result.error}`);
+    assert.equal(result.engine, 'ondine', 'ตัวหลักต้องเป็น ondine');
+    assert.equal(result.engine_fallback, false, 'ไม่ควรตกไปใช้ตัวสำรอง');
+    assert.equal(trips.length, before, 'renderDiagram มีการเรียกเน็ต/child_process ระหว่างเลือก/เรนเดอร์ engine');
+    t.diagnostic(`engine = ${result.engine}, fallback = ${result.engine_fallback}, digest = ${result.digest}`);
+  });
 });
 
 test('B3 meta: ถ้า engine มีการเรียกเน็ตจริง ตัวนับที่ B1 ใช้ต้องจับได้ (mutation check — กันข้อสรุปที่ว่างเปล่า)', async (t) => {

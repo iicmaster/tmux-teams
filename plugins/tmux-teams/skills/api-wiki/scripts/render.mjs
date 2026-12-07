@@ -618,6 +618,8 @@ export function evaluateForRender(parsed, meaningDigestFn, approvalReport, opts 
       return {
         id: r.id,
         case_ids: r.case_ids || [],
+        scope: r.scope ?? null,
+        environment: r.environment ?? null,
         verdict: r.verdict,
         supersedes: r.supersedes ?? null,
         approval: { state },

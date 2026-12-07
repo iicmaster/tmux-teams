@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   verifyZoneApproval, payloadDigest, extractPayloadBlock, PAYLOAD_BLOCK_FENCE,
+  githubFetchReview, fetchRepositoryNodeId,
 } from '../../plugins/tmux-teams/skills/api-contract/lib/approval-github.mjs';
 import { digestOf } from '../../plugins/tmux-teams/skills/api-contract/lib/canonical.mjs';
 
@@ -329,4 +330,72 @@ test('commit_id ของ review เป็น null/หายไป เมื่�
   });
   assert.equal(resOmitted.status, 'INVALID_APPROVAL');
   assert.ok(resOmitted.reasons.some((r) => r.includes('commit_id')));
+});
+
+test('freshness: currentDigests มี policy_digest → ตรวจเทียบกับ expected.policy_digest (ตรง=CERTIFIED, เปลี่ยน=STALE)', async () => {
+  const expected = expectedFixture(2);
+  const ok = await verifyZoneApproval({
+    zone: 2,
+    expected,
+    currentDigests: { ...currentDigests(), policy_digest: expected.policy_digest },
+    approvalRef: approvalRefFor(expected, ZONE2_SIGNER),
+    policy: POLICY,
+    zone2History: [],
+    fetchReview: async () => reviewFrom(expected, { authorNodeId: ZONE2_SIGNER }),
+  });
+  assert.equal(ok.status, 'CERTIFIED');
+
+  const stale = await verifyZoneApproval({
+    zone: 2,
+    expected,
+    currentDigests: { ...currentDigests(), policy_digest: 'sha256:' + 'f'.repeat(64) },
+    approvalRef: approvalRefFor(expected, ZONE2_SIGNER),
+    policy: POLICY,
+    zone2History: [],
+    fetchReview: async () => reviewFrom(expected, { authorNodeId: ZONE2_SIGNER }),
+  });
+  assert.equal(stale.status, 'STALE');
+  assert.ok(stale.reasons.some((r) => r.includes('policy')));
+});
+
+test('githubFetchReview + fetchRepositoryNodeId: map fields จาก GitHub API JSON (id/state/body/author/commit/repo) และ paginate', async () => {
+  const calls = [];
+  const fakeGhApi = async (endpoint) => {
+    calls.push(endpoint);
+    if (endpoint === 'repos/acme/app') return { node_id: 'R_repo999' };
+    if (endpoint === 'repos/acme/app/pulls/7/reviews?per_page=100&page=1') {
+      return Array.from({ length: 100 }, (_, i) => ({ id: i + 1, state: 'COMMENTED', body: '' }));
+    }
+    if (endpoint === 'repos/acme/app/pulls/7/reviews?per_page=100&page=2') {
+      return [{
+        id: 202,
+        state: 'APPROVED',
+        body: '```contract-payload\n{}\n```',
+        user: { node_id: 'U_rev202', login: 'reviewer1' },
+        submitted_at: '2026-10-01T12:00:00Z',
+        commit_id: 'deadbeef1234',
+      }];
+    }
+    throw new Error(`unexpected endpoint: ${endpoint}`);
+  };
+  const rev = await githubFetchReview({ owner: 'acme', repo: 'app', pr_id: 7, review_id: 202, ghApiFn: fakeGhApi });
+  assert.deepEqual(rev, {
+    id: 202,
+    state: 'APPROVED',
+    body: '```contract-payload\n{}\n```',
+    author_node_id: 'U_rev202',
+    author_login: 'reviewer1',
+    submitted_at: '2026-10-01T12:00:00Z',
+    commit_id: 'deadbeef1234',
+    repository_node_id: 'R_repo999',
+  });
+  assert.equal(calls.length, 3);
+  await assert.rejects(
+    () => fetchRepositoryNodeId({ owner: 'acme', repo: 'app', ghApiFn: async () => ({}) }),
+    /repository node_id/,
+  );
+  await assert.rejects(
+    () => githubFetchReview({ owner: 'acme', repo: 'app', pr_id: 7, review_id: 999, ghApiFn: async () => [] }),
+    /ไม่พบ review 999/,
+  );
 });

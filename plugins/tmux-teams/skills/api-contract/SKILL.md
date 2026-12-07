@@ -56,6 +56,8 @@ unresolved_candidates: []
 }
 ```
 
+> **Trust anchor ของ `contract-policy.yml`:** เมื่อตรวจ PR จากภายนอก ให้ส่ง `--trusted-policy-ref <base-ref>` (หรือตั้ง `API_WIKI_TRUSTED_POLICY_REF=<base-ref>`) ให้ `skills/api-wiki/scripts/validate.mjs` เพื่อเทียบ `policyDigest` ของ checkout กับ base branch ที่เชื่อถือก่อนรับรอง
+
 ## Entry points
 
 ```bash

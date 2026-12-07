@@ -31,9 +31,9 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { extname, join, relative, resolve } from 'node:path';
+import { dirname, extname, join, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // ─── ตำแหน่งเครื่องมือ build (build tools) ─────────────────────────────────────
 
@@ -92,26 +92,37 @@ export const TOOLS_LOCATIONS = [
 
 /** ตำแหน่งที่เป็นไปได้ทั้งหมด พร้อม path เต็ม (เรียงตามลำดับที่เลือก) */
 export function toolsRootCandidates(repoRoot) {
-  const list = TOOLS_LOCATIONS.map((loc) => ({
-    id: loc.id,
-    label: loc.label,
-    root: join(repoRoot, ...loc.parts),
-    engines: loc.engines,
-    defaultFor: loc.defaultFor,
-    order: loc.order,
-  }));
   const envToolsDir = process.env.API_WIKI_TOOLS_DIR?.trim();
   if (envToolsDir) {
-    list.unshift({
+    return [{
       id: 'env',
       label: envToolsDir,
       root: resolve(envToolsDir),
       engines: [ENGINE_ONDINE, ENGINE_MERMAID],
       defaultFor: [],
       order: { [ENGINE_ONDINE]: 0, [ENGINE_MERMAID]: 0 },
-    });
+    }];
   }
-  return list;
+  // ปลอดภัยโดยค่าเริ่มต้น: ไม่อ่านโค้ดจาก .agents/tools* ของ target repo เอง ยกเว้น opt-in ชัดเจน
+  if (process.env.API_WIKI_ALLOW_REPO_TOOLS === '1') {
+    return TOOLS_LOCATIONS.map((loc) => ({
+      id: loc.id,
+      label: loc.label,
+      root: join(repoRoot, ...loc.parts),
+      engines: loc.engines,
+      defaultFor: loc.defaultFor,
+      order: loc.order,
+    }));
+  }
+  const bundledToolsRoot = join(dirname(dirname(fileURLToPath(import.meta.url))), 'tools');
+  return [{
+    id: 'bundled',
+    label: 'plugin bundled tools',
+    root: bundledToolsRoot,
+    engines: [ENGINE_ONDINE, ENGINE_MERMAID],
+    defaultFor: [ENGINE_ONDINE, ENGINE_MERMAID],
+    order: { [ENGINE_ONDINE]: 1, [ENGINE_MERMAID]: 1 },
+  }];
 }
 
 /**
@@ -198,11 +209,15 @@ export function toolsRootRel(repoRoot, engine = ENGINE_ONDINE) {
  * โฟลเดอร์ที่ไม่ได้ commit
  */
 export function toolsInstallHint(repoRoot, engine = ENGINE_ONDINE) {
-  const primary = toolsRootCandidates(repoRoot).find((c) => c.defaultFor.includes(engine));
-  const rel = primary
-    ? relative(repoRoot, primary.root).split(/[\\/]/).join('/')
-    : toolsRootRel(repoRoot, engine);
-  return `npm ci --prefix ${rel}`;
+  if (process.env.API_WIKI_ALLOW_REPO_TOOLS === '1') {
+    const primary = toolsRootCandidates(repoRoot).find((c) => c.defaultFor.includes(engine));
+    const rel = primary
+      ? relative(repoRoot, primary.root).split(/[\\/]/).join('/')
+      : toolsRootRel(repoRoot, engine);
+    return `npm ci --prefix ${rel}`;
+  }
+  const subDir = engine === ENGINE_MERMAID ? '.agents/tools-fallback' : '.agents/tools';
+  return `API_WIKI_TOOLS_DIR=/path/to/trusted/tools (หรือ opt-in: API_WIKI_ALLOW_REPO_TOOLS=1 npm ci --prefix ${subDir})`;
 }
 
 export function mmdcBin(repoRoot) {
