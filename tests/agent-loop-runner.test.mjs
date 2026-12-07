@@ -1,0 +1,405 @@
+// agent-loop-runner.test.mjs — runtime custody, loop-safety, worktree isolation,
+// and human_gate pause/resume tests for `.tmux-teams/workflow.json`.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+
+import { AGENT_WORKFLOW_FILE, buildDefaultAgentWorkflow } from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-workflow.mjs'
+import {
+  acquireTokenLease,
+  answerAgentGate,
+  hopOutboxPath,
+  readAgentRunLedger,
+  releaseTokenLease,
+  runAgentWorkflow,
+  summarizeAgentRuns,
+} from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-loop-runner.mjs'
+
+const RUNNER_CLI = resolve('plugins/tmux-teams/skills/tmux-teams/scripts/agent-loop-runner.mjs')
+
+async function withTempRepo(prefix, fn, { initGit = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  try {
+    mkdirSync(join(dir, '.tmux-teams'), { recursive: true })
+    writeFileSync(
+      join(dir, '.tmux-teams', AGENT_WORKFLOW_FILE),
+      JSON.stringify(buildDefaultAgentWorkflow({ projectId: 'runner-test' }), null, 2),
+      'utf8',
+    )
+    if (initGit) {
+      spawnSync('git', ['init', '-b', 'main'], { cwd: dir, encoding: 'utf8' })
+      spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, encoding: 'utf8' })
+      spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: dir, encoding: 'utf8' })
+      writeFileSync(join(dir, 'README.md'), 'init\n', 'utf8')
+      spawnSync('git', ['add', '-A'], { cwd: dir, encoding: 'utf8' })
+      spawnSync('git', ['commit', '-m', 'init'], { cwd: dir, encoding: 'utf8' })
+    }
+    return await fn(dir)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('happy path party-auto with spec_exists + grill_gate_plan pause, answer, and resume completes with custody ledger', async () => {
+  await withTempRepo('runner-happy-', async (repo) => {
+    const seenBriefs = []
+    const executors = {
+      checkSpecPresence: () => true,
+      execAgent: ({ nodeId, briefText, agentSpec }) => {
+        seenBriefs.push({ nodeId, briefText })
+        const verdict = nodeId === 'plan' ? 'plan_ready' : 'done'
+        return {
+          ok: true,
+          outbox_text: `summary for ${nodeId}\nAGENT_VERDICT: ${verdict}\n`,
+          verdict,
+          receipt_identity: `${agentSpec.model} (matched)`,
+        }
+      },
+      execReviewGate: ({ kind }) => ({
+        outcome: 'pass',
+        report: { ok: true, kind, reviews: [] },
+        findings: [],
+      }),
+      execCommand: () => ({ ok: true, exit_code: 0, stdout: 'all pass', stderr: '' }),
+    }
+
+    const paused = await runAgentWorkflow(repo, {
+      tokenId: 'tok_happy',
+      workflowId: 'party-auto',
+      specPath: 'docs/specs/demo.md',
+      specHash: 'sha256:abc',
+      executors,
+    })
+    assert.equal(paused.ok, true)
+    assert.equal(paused.status, 'waiting_human')
+    assert.equal(paused.node_id, 'grill_gate_plan')
+    assert.match(paused.question_hash, /^sha256:/)
+
+    const ans = answerAgentGate(repo, {
+      tokenId: 'tok_happy',
+      hopIndex: paused.hop_index,
+      questionHash: paused.question_hash,
+      outcome: 'approved',
+      answer: 'Approved plan',
+      actor: 'human:master',
+    })
+    assert.equal(ans.ok, true, ans.detail)
+    assert.equal(ans.next_node, 'implement')
+
+    const finished = await runAgentWorkflow(repo, {
+      tokenId: 'tok_happy',
+      workflowId: 'party-auto',
+      executors,
+    })
+    assert.equal(finished.ok, true, finished.reason)
+    assert.equal(finished.status, 'completed')
+
+    const ledger = readAgentRunLedger(repo, 'tok_happy')
+    assert.equal(ledger.ok, true)
+    assert.equal(ledger.state.status, 'completed')
+    assert.ok(seenBriefs.some((b) => b.nodeId === 'implement' && b.briefText.includes('Approved plan')))
+  })
+})
+
+test('bounded verify loop retries up to max_revisits with context handoff manifest, then blocks when exceeded', async () => {
+  await withTempRepo('runner-loop-', async (repo) => {
+    let verifyCalls = 0
+    const implementBriefs = []
+    const executors = {
+      execAgent: ({ nodeId, briefText, agentSpec }) => {
+        if (nodeId === 'implement') implementBriefs.push(briefText)
+        return {
+          ok: true,
+          outbox_text: `impl ok\nAGENT_VERDICT: done\n`,
+          verdict: 'done',
+          receipt_identity: `${agentSpec.model} (matched)`,
+        }
+      },
+      execCommand: () => {
+        verifyCalls += 1
+        if (verifyCalls <= 2) {
+          return { ok: false, exit_code: 1, stdout: '', stderr: `fail #${verifyCalls}` }
+        }
+        return { ok: true, exit_code: 0, stdout: 'ok', stderr: '' }
+      },
+      execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+    }
+
+    const res = await runAgentWorkflow(repo, {
+      tokenId: 'tok_loop_pass',
+      workflowId: 'quick-fix',
+      executors,
+    })
+    assert.equal(res.ok, true, res.reason)
+    assert.equal(res.status, 'completed')
+    assert.equal(verifyCalls, 3)
+    assert.equal(implementBriefs.length, 3)
+    // Context handoff manifest on hop after first verify fail references hop outbox
+    assert.match(implementBriefs[1], /\[verify\] -> fail \(command_exit\)/)
+
+    // Exceeding max_revisits (quick-fix verify->implement max_revisits=5, unique digests so stagnation won't trip first)
+    let failSeq = 0
+    const resExceed = await runAgentWorkflow(repo, {
+      tokenId: 'tok_loop_exceed',
+      workflowId: 'quick-fix',
+      executors: {
+        ...executors,
+        execCommand: () => {
+          failSeq += 1
+          return { ok: false, exit_code: 1, stdout: '', stderr: `distinct error ${failSeq}` }
+        },
+      },
+    })
+    assert.equal(resExceed.ok, false)
+    assert.equal(resExceed.status, 'blocked')
+    assert.equal(resExceed.code, 'max_revisits_exceeded')
+  })
+})
+
+test('stagnation detector blocks after consecutive identical failure_digest reaches threshold', async () => {
+  await withTempRepo('runner-stag-', async (repo) => {
+    const res = await runAgentWorkflow(repo, {
+      tokenId: 'tok_stag',
+      workflowId: 'quick-fix',
+      executors: {
+        execAgent: ({ agentSpec }) => ({
+          ok: true,
+          outbox_text: 'AGENT_VERDICT: done\n',
+          verdict: 'done',
+          receipt_identity: agentSpec.model,
+        }),
+        execCommand: () => ({ ok: false, exit_code: 1, stdout: 'same error', stderr: '' }),
+        execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+      },
+    })
+    assert.equal(res.ok, false)
+    assert.equal(res.status, 'blocked')
+    assert.equal(res.code, 'stagnation_detected')
+  })
+})
+
+test('blocks on no_outbox, identity_mismatch, unmatched_verdict, and readonly_tree_mutated', async () => {
+  await withTempRepo('runner-neg-', async (repo) => {
+    const baseExecutors = {
+      checkSpecPresence: () => true,
+      execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+      execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
+    }
+
+    const rNoOutbox = await runAgentWorkflow(repo, {
+      tokenId: 'tok_no_outbox',
+      workflowId: 'quick-fix',
+      executors: {
+        ...baseExecutors,
+        execAgent: () => ({ ok: true, outbox_text: null, receipt_identity: 'gpt-6-luna' }),
+      },
+    })
+    assert.equal(rNoOutbox.code, 'no_outbox')
+
+    const rIdMismatch = await runAgentWorkflow(repo, {
+      tokenId: 'tok_id_mismatch',
+      workflowId: 'quick-fix',
+      executors: {
+        ...baseExecutors,
+        execAgent: () => ({ ok: false, error_code: 'identity_mismatch', reason: 'expected gpt-6-luna' }),
+      },
+    })
+    assert.equal(rIdMismatch.code, 'identity_mismatch')
+
+    const rUnmatched = await runAgentWorkflow(repo, {
+      tokenId: 'tok_unmatched',
+      workflowId: 'quick-fix',
+      executors: {
+        ...baseExecutors,
+        execAgent: ({ agentSpec }) => ({
+          ok: true,
+          outbox_text: 'AGENT_VERDICT: mystery\n',
+          verdict: 'mystery',
+          receipt_identity: agentSpec.model,
+        }),
+      },
+    })
+    assert.equal(rUnmatched.code, 'unmatched_verdict')
+
+    // Read-only mutation guard on party-auto `plan` (`architect` is execution_mode: read-only)
+    let treeSeq = 0
+    const rMutated = await runAgentWorkflow(repo, {
+      tokenId: 'tok_ro_mutated',
+      workflowId: 'party-auto',
+      executors: {
+        ...baseExecutors,
+        captureTree: () => {
+          treeSeq += 1
+          return `sha256:tree_${treeSeq}`
+        },
+        execAgent: ({ agentSpec }) => ({
+          ok: true,
+          outbox_text: 'AGENT_VERDICT: plan_ready\n',
+          verdict: 'plan_ready',
+          receipt_identity: agentSpec.model,
+        }),
+      },
+    })
+    assert.equal(rMutated.code, 'readonly_tree_mutated')
+  })
+})
+
+test('human_gate rejects stale question_hash, wrong hop_index, non-human actor, duplicate answer, and active lease lock', async () => {
+  await withTempRepo('runner-gate-sec-', async (repo) => {
+    const paused = await runAgentWorkflow(repo, {
+      tokenId: 'tok_gate',
+      workflowId: 'party-auto',
+      executors: {
+        checkSpecPresence: () => true,
+        execAgent: ({ agentSpec }) => ({
+          ok: true,
+          outbox_text: 'AGENT_VERDICT: plan_ready\n',
+          verdict: 'plan_ready',
+          receipt_identity: agentSpec.model,
+        }),
+        execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+      },
+    })
+    assert.equal(paused.status, 'waiting_human')
+
+    // Non-human actor
+    const badActor = answerAgentGate(repo, {
+      tokenId: 'tok_gate',
+      hopIndex: paused.hop_index,
+      questionHash: paused.question_hash,
+      outcome: 'approved',
+      answer: 'ok',
+      actor: 'agent:claude',
+    })
+    assert.equal(badActor.ok, false)
+    assert.equal(badActor.code, 'invalid_actor')
+
+    // Stale hash
+    const staleHash = answerAgentGate(repo, {
+      tokenId: 'tok_gate',
+      hopIndex: paused.hop_index,
+      questionHash: 'sha256:stale',
+      outcome: 'approved',
+      answer: 'ok',
+    })
+    assert.equal(staleHash.ok, false)
+    assert.equal(staleHash.code, 'stale_or_mismatched_gate')
+
+    // Wrong hop index
+    const wrongHop = answerAgentGate(repo, {
+      tokenId: 'tok_gate',
+      hopIndex: paused.hop_index + 1,
+      questionHash: paused.question_hash,
+      outcome: 'approved',
+      answer: 'ok',
+    })
+    assert.equal(wrongHop.ok, false)
+    assert.equal(wrongHop.code, 'stale_or_mismatched_gate')
+
+    // Active lease lock prevents concurrent resume
+    const lease = acquireTokenLease(repo, 'tok_gate', 'other-run')
+    assert.equal(lease.ok, true)
+    const lockedRes = await runAgentWorkflow(repo, { tokenId: 'tok_gate', workflowId: 'party-auto' })
+    assert.equal(lockedRes.ok, false)
+    assert.equal(lockedRes.code, 'lease_held')
+    releaseTokenLease(repo, 'tok_gate', 'other-run')
+
+    // Valid answer succeeds; duplicate answer rejected
+    const good = answerAgentGate(repo, {
+      tokenId: 'tok_gate',
+      hopIndex: paused.hop_index,
+      questionHash: paused.question_hash,
+      outcome: 'approved',
+      answer: 'proceed',
+      actor: 'human:master',
+    })
+    assert.equal(good.ok, true)
+
+    const dup = answerAgentGate(repo, {
+      tokenId: 'tok_gate',
+      hopIndex: paused.hop_index,
+      questionHash: paused.question_hash,
+      outcome: 'approved',
+      answer: 'proceed again',
+      actor: 'human:master',
+    })
+    assert.equal(dup.ok, false)
+    assert.equal(dup.code, 'not_waiting_human')
+  })
+})
+
+test('token-scoped worktree delivery fails closed when main working tree is dirty and writes hop-scoped outbox', async () => {
+  await withTempRepo('runner-wt-', async (repo) => {
+    // Dirty main repo
+    writeFileSync(join(repo, 'README.md'), 'user dirty edit\n', 'utf8')
+
+    const res = await runAgentWorkflow(repo, {
+      tokenId: 'tok_wt',
+      workflowId: 'quick-fix',
+      executors: {
+        execAgent: ({ workdir, outboxPath, agentSpec }) => {
+          writeFileSync(join(workdir, 'feature.txt'), 'new work\n', 'utf8')
+          return {
+            ok: true,
+            outbox_text: 'AGENT_VERDICT: done\n',
+            verdict: 'done',
+            receipt_identity: agentSpec.model,
+          }
+        },
+        execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
+        execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+      },
+    })
+
+    assert.equal(res.ok, false)
+    assert.equal(res.status, 'blocked')
+    assert.equal(res.code, 'main_tree_dirty')
+    // User's dirty file in main repo was NOT overwritten
+    assert.equal(readFileSync(join(repo, 'README.md'), 'utf8'), 'user dirty edit\n')
+    // Hop-scoped outbox exists
+    assert.equal(existsSync(hopOutboxPath(repo, 'tok_wt', 0, 'implement')), true)
+
+    // CLI status + summarizeAgentRuns
+    const summary = summarizeAgentRuns(repo, 'tok_wt')
+    assert.equal(summary.length, 1)
+    assert.equal(summary[0].status, 'blocked')
+    const cli = spawnSync(process.execPath, [RUNNER_CLI, 'status', repo, '--json'], { encoding: 'utf8' })
+    assert.equal(cli.status, 0, cli.stderr)
+    assert.equal(JSON.parse(cli.stdout)[0].token_id, 'tok_wt')
+  }, { initGit: true })
+})
+
+test('autoMerge succeeds on clean main repo even when .tmux-teams and .mailbox-out exist untracked', async () => {
+  await withTempRepo('runner-automerge-', async (repo) => {
+    // Commit workflow.json so main repo has clean tracked state (with untracked agent-runs & mailbox-out)
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'add workflow'], { cwd: repo, encoding: 'utf8' })
+
+    const res = await runAgentWorkflow(repo, {
+      tokenId: 'tok_merge_ok',
+      workflowId: 'quick-fix',
+      autoMerge: true,
+      executors: {
+        execAgent: ({ workdir, agentSpec }) => {
+          writeFileSync(join(workdir, 'delivered.txt'), 'shipped\n', 'utf8')
+          return {
+            ok: true,
+            outbox_text: 'AGENT_VERDICT: done\n',
+            verdict: 'done',
+            receipt_identity: agentSpec.model,
+          }
+        },
+        execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
+        execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+      },
+    })
+
+    assert.equal(res.ok, true, res.reason)
+    assert.equal(res.status, 'completed')
+    assert.equal(res.delivery.merged, true)
+    assert.equal(readFileSync(join(repo, 'delivered.txt'), 'utf8'), 'shipped\n')
+  }, { initGit: true })
+})
