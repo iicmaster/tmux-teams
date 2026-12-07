@@ -12,7 +12,7 @@ description: สำรวจ inventory endpoint ทั้ง repo — reconcile 
 
 | ไฟล์ | หน้าที่ |
 |---|---|
-| `scripts/validate.mjs` | entrypoint validate: extract ใหม่ → reconcile discovery↔mapping↔MD → เติม stub ผ่าน `init` → ตรวจ digests ทั้ง 6 / approval (GitHub + `commit_id`) / separation of duties / claim-ref สี่ ELI / retired disposition (+ `--strict-diagrams`); exit 0=valid, 1=invalid, 2=operational |
+| `scripts/validate.mjs` | entrypoint validate: extract ใหม่ → reconcile discovery↔mapping↔MD → เติม stub ผ่าน `init` → ตรวจ digests ทั้ง 6 / approval (GitHub + `commit_id` หรือ advisor receipt เมื่อ policy ตั้ง `approval.source: advisor-receipt`) / separation of duties / claim-ref สี่ ELI / retired disposition (+ `--strict-diagrams`); exit 0=valid, 1=invalid, 2=operational |
 | `scripts/coverage.mjs` | เครื่องนับความครบ zone 2 ของ contract MD ทุกไฟล์ (16 หัวข้อ) — ตัดสินจากข้อความในไฟล์เอง ไม่เชื่อ frontmatter/status; พิมพ์ JSON หนึ่งบรรทัด |
 | `scripts/render.mjs` | entrypoint render: snapshot MD ครั้งเดียว → สร้าง output ทั้งชุดใน temp → hash input ซ้ำก่อนจบ → atomic swap `build/api-wiki/` + `manifest.json` provenance (+ `--strict-diagrams`) |
 | `scripts/diagrams.mjs` | dual diagram renderer (`ondine` หลัก in-process → `mermaid-cli` opt-in ผ่าน `API_WIKI_MERMAID_FALLBACK=1`) + `checkStrictDiagrams` |
@@ -59,6 +59,7 @@ Interface หลักที่เรียกจาก `api-contract`:
 - `skills/api-contract/lib/contract-schema.mjs` — `parseContract`, `validateContract`, `parseCertification`, `parseEvidence`
 - `skills/api-contract/lib/canonical.mjs` — `meaningDigest`, `policyDigest`, `evidenceDigest`
 - `skills/api-contract/lib/approval-github.mjs` — `verifyZoneApproval`, `payloadDigest`, `githubFetchReview`
+- `skills/api-contract/lib/approval-advisor.mjs` — `verifyAdvisorApproval`, `readReviewFile` (เฉพาะ `approval.source: advisor-receipt`)
 - `skills/api-contract/lib/endpoint-id.mjs` — `endpointId`, `parseEndpoint`, `contractRelPath`
 - `skills/api-contract/scripts/extract.mjs` — `extractAll(repoRoot)`
 - `skills/api-contract/scripts/init.mjs` — `initEndpoint`, `findRoute`, `buildFrontmatter`
@@ -88,8 +89,8 @@ export API_WIKI_TOOLS_DIR=~/.cache/api-wiki-tools
 
 1. **ห้าม auto-delete**: endpoint ที่หายจาก scan ไม่ถูกลบ — entry active ที่หาย = blocker (`invalid`); จะถอนต้องเปลี่ยน entry เป็น `retired` พร้อม `disposition` + `approved_by` และเก็บ MD เดิมไว้
 2. **digests**: frontmatter `source`/`test`/`bruno` ต้องตรงค่าที่คำนวณใหม่จาก `skills/api-contract/lib/canonical.mjs`; meaning/policy/evidence digest ต่างจากที่เซ็น = `STALE`
-3. **approval**: ตรวจจาก GitHub API ใหม่ทุกครั้งผ่าน `gh api` พร้อมเทียบ `commit_id` กับ `reviewed_commit` (ไม่รับ cache)
-4. **separation of duties**: ผู้เซ็น zone 2 (ทั้งประวัติ git ของไฟล์นั้น) ห้ามเซ็น zone 3 ของ endpoint เดียวกัน
+3. **approval**: แหล่งตาม `approval.source` ใน `contract-policy.yml` — ไม่มี key = `github`: ตรวจจาก GitHub API ใหม่ทุกครั้งผ่าน `gh api` พร้อมเทียบ `commit_id` กับ `reviewed_commit` (ไม่รับ cache) · `advisor-receipt` (opt-in): ตรวจ receipt + outbox ที่ commit ใต้ `docs/api/reviews/` ตามหัวข้อ "แหล่งรับรองแบบ advisor receipt" ใน `skills/api-contract/SKILL.md` — **trust boundary อ่อนกว่า** (คนที่ push ได้ปลอมไฟล์ได้ ตรวจได้เพียงความสอดคล้อง) ใช้คู่ branch protection · ค่าอื่น = `policy_invalid` · ref แบบ advisor ใต้ policy github = `INVALID_APPROVAL` · report มี `approval.source` และหน้า render แสดงแถว `approval_source` ใน Provenance
+4. **separation of duties**: ผู้เซ็น zone 2 (ทั้งประวัติ git ของไฟล์นั้น) ห้ามเซ็น zone 3 ของ endpoint เดียวกัน — github เทียบ `node_id`; advisor-receipt เทียบ seat ที่ตัด `[effort]` ออก
 5. **claim-ref สี่ ELI & Test Cases**: ทุก claim ที่ ELI5/10/15 อ้างต้องประกาศใน Expert และ `## Test Cases` ที่มี `TC-*` จะถูกใช้เป็น `requiredCaseIds` ในการตรวจหลักฐาน `PASS`
 
 ## ข้อจำกัด v1

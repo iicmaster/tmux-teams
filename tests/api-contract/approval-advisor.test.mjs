@@ -202,3 +202,10 @@ test('schema: approval_ref แบบ advisor-receipt ผ่าน; github เด
   const bad = validateCertificationAndEvidence(split({ ...good, receipt_path: '../x.json' })).errors;
   assert.ok(bad.some((e) => e.includes('receipt_path ต้องอยู่ใต้ docs/api/reviews/')), bad.join('\n'));
 });
+
+test('render: Provenance แสดงแหล่งรับรองเมื่อ report มี approval.source', async () => {
+  const { renderProvenanceList } = await import('../../plugins/tmux-teams/skills/api-wiki/lib/render-page.mjs');
+  assert.match(renderProvenanceList({ approval_source: 'advisor-receipt' }), /<dt>approval_source<\/dt><dd>advisor-receipt \(ไฟล์ใน repo/);
+  assert.match(renderProvenanceList({ approval_source: 'github' }), /<dt>approval_source<\/dt><dd>github<\/dd>/);
+  assert.doesNotMatch(renderProvenanceList({}), /approval_source/);
+});

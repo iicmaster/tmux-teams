@@ -1,6 +1,6 @@
 ---
 name: api-contract
-description: สร้าง/ปรับ contract MD ของหนึ่ง endpoint, สกัด zone 1 จาก source (Laravel / CodeIgniter 3 auto-detect หรือ config), ร่าง zone 2, เตรียม approval payload (ผ่าน scripts/payload.mjs เท่านั้น) และตรวจ approval ผ่าน GitHub PR review — Use when / ใช้เมื่อ ต้องการสกัด endpoint contracts, ร่าง Zone 2, ยืนยัน citation จาก source หรือสร้าง GitHub PR approval payload
+description: สร้าง/ปรับ contract MD ของหนึ่ง endpoint, สกัด zone 1 จาก source (Laravel / CodeIgniter 3 auto-detect หรือ config), ร่าง zone 2, เตรียม approval payload (ผ่าน scripts/payload.mjs เท่านั้น) และตรวจ approval ผ่าน GitHub PR review (ค่าเริ่มต้น) หรือ advisor receipt ที่ commit ใน repo (opt-in) — Use when / ใช้เมื่อ ต้องการสกัด endpoint contracts, ร่าง Zone 2, ยืนยัน citation จาก source หรือสร้าง GitHub PR approval payload
 ---
 
 # api-contract — contract หนึ่ง endpoint
@@ -14,6 +14,7 @@ Skill นี้ดูแล **MD ของหนึ่ง endpoint** (`api-contr
 - **approval = GitHub PR review (APPROVE) + structured payload block**; payload ต้องสร้างด้วย `scripts/payload.mjs` เท่านั้น — **ห้าม agent แต่ง payload เอง**; identity ใช้ `node_id` ถาวรจาก GitHub API (`repository` + account) ไม่ใช่ login ปัจจุบันของเครื่อง
 - ตรวจ approval ใหม่จาก GitHub API ก่อนรายงาน certified/pass เสมอ; edited/dismissed/commit-mismatch/unauthorized = `INVALID_APPROVAL`; ตรวจไม่ได้ = `APPROVAL_UNVERIFIED`; ไม่รับจาก cache
 - ผู้เคยเซ็น zone 2 ห้ามเซ็น zone 3 ของ endpoint เดียวกัน (เทียบ `node_id` กับประวัติ); ทีม signer คนเดียว → zone 3 ว่าง
+- แหล่งรับรองที่สอง (opt-in): `approval.source: advisor-receipt` — ดูหัวข้อ "แหล่งรับรองแบบ advisor receipt"; ไม่มี key `approval.source` = GitHub ตามเดิมทุกพฤติกรรม
 - ช่องไม่ทราบต้องเขียน `unresolved — เหตุผล` หรือ `not_applicable — เหตุผล`; ห้ามเดา METHOD/path/ปลายทาง external
 
 ## Bootstrap โปรเจกต์ใหม่จากศูนย์
@@ -58,7 +59,43 @@ unresolved_candidates: []
 
 > **Trust anchor ของ `contract-policy.yml`:** เมื่อตรวจ PR จากภายนอก ให้ส่ง `--trusted-policy-ref <base-ref>` (หรือตั้ง `API_WIKI_TRUSTED_POLICY_REF=<base-ref>`) ให้ `skills/api-wiki/scripts/validate.mjs` เพื่อเทียบ `policyDigest` ของ checkout กับ base branch ที่เชื่อถือก่อนรับรอง
 
-## Entry points
+## แหล่งรับรองแบบ advisor receipt (opt-in)
+
+สำหรับทีมที่ใช้ AI รีวิวและไม่มีบัญชี GitHub แยกคนให้เซ็น — เปิดใน `docs/api/contract-policy.yml`:
+
+```yaml
+approval:
+  source: advisor-receipt          # ไม่มี key = github · ค่าอื่น = policy_invalid (fail closed)
+  zone2_seats:
+    - "codex:gpt-6-luna[max]"      # <lane>:<effective_identity> ต้อง quote เพราะมี : และ [
+  zone3_seats:
+    - "agy:gemini-4-carbon-high"
+```
+
+หลักฐานต่อการรับรอง = สองไฟล์ที่ **commit อยู่ใน repo ใต้ `docs/api/reviews/`** (ไม่อ่าน `.tmux-teams/` หรือ `.mailbox-out/` ของเครื่อง):
+
+1. receipt `acp-session-receipt.v1` ของ `acp-companion.mjs` (คัดลอกทั้งไฟล์ทุก byte)
+2. outbox ของ advisor ที่มีบรรทัด `REVIEWED_HEAD: <sha 40 หลัก>`, `VERDICT: APPROVE|ACCEPT`, `PAYLOAD_DIGEST: <payload_digest จาก scripts/payload.mjs>` อย่างละหนึ่งบรรทัด และบรรทัดสุดท้าย `TEAM_DONE <task_id ของ receipt>` — brief ของ advisor ต้องสั่งให้เขียน `PAYLOAD_DIGEST` นี้
+
+`approval_ref` ใน Certification/Evidence (ลำดับ key ตายตัว):
+
+```yaml
+approval_ref:
+  provider: advisor-receipt
+  seat: "codex:gpt-6-luna[max]"
+  receipt_path: docs/api/reviews/<ชื่อ>.receipt.json
+  receipt_sha256: sha256:<sha256 ของไบต์ไฟล์>
+  outbox_path: docs/api/reviews/<ชื่อ>.outbox.txt
+  outbox_sha256: sha256:<sha256 ของไบต์ไฟล์>
+  payload_digest: sha256:<payload_digest>
+```
+
+`lib/approval-advisor.mjs` ตรวจ: sha256 ของสองไฟล์ตรง ref · ไฟล์เป็น regular file ใต้ `docs/api/reviews/` (ไม่ใช่ symlink) · receipt schema v1 + `identity_status: matched` + `operation_outcome: succeeded` · `<worker>:<effective_identity>` = `seat` และอยู่ใน `zoneN_seats` · `TEAM_DONE` ผูก `task_id` · `REVIEWED_HEAD` = `reviewed_commit` · `PAYLOAD_DIGEST` และ `payload_digest` = payload ที่ต้องเซ็น · VERDICT อยู่ใน APPROVE/ACCEPT — ข้อใดไม่ผ่าน = `INVALID_APPROVAL`; digest เปลี่ยนหลังรับรอง = `STALE` ตามเดิม · ref แบบ advisor ภายใต้ policy github = `INVALID_APPROVAL` (กัน downgrade/สลับแหล่ง)
+
+**Separation of duties:** เทียบ seat โดยตัด `[effort]` ท้ายออก (`codex:gpt-6-luna[max]` กับ `codex:gpt-6-luna[high]` = ผู้เซ็นเดียวกัน) แทน `node_id`; model ต่างกันใน lane เดียวกันนับเป็นอิสระ
+
+> **Trust boundary — อ่อนกว่า GitHub review:** ไฟล์ทั้งสองอยู่ใน repo ใครที่ push ได้สามารถปลอม receipt + outbox ที่สอดคล้องกันทุกข้อได้ (ไม่มีลายเซ็น cryptographic จาก advisor) — verifier พิสูจน์ได้เพียง **ความสอดคล้อง** ไม่ใช่ **ความแท้** · ผู้เขียน contract/agent ยังห้ามแต่ง receipt หรือ outbox เอง · ใช้คู่กับ branch protection (PR บังคับ + reviewer มนุษย์อนุมัติการเพิ่มไฟล์ใน `docs/api/reviews/`) และ `--trusted-policy-ref` เพื่อกันแก้ seat ใน policy
+
 
 ```bash
 # inventory ทั้ง repo → JSON รูปตายตัว (interface ร่วมกับ api-wiki)
@@ -91,6 +128,7 @@ lib/extract-laravel.mjs   Laravel: routes+providers/bootstrap/app.php+kernel+mid
 lib/extract-ci3.mjs       CodeIgniter 3 convention routing: visibility-aware + default/remap/index-elision + load deps
 lib/spa-callers.mjs       AngularJS SPA call sites (factory + Upload.upload/$http) + internal/external แยกด้วย path เทียบ inventory
 lib/approval-github.mjs   verifier: authenticity/freshness/commit_id/separation of duties ผ่าน gh api (node_id ถาวร)
+lib/approval-advisor.mjs  verifier แบบ advisor receipt (opt-in): ความสอดคล้อง receipt/outbox ใน repo + SoD ด้วย seat
 scripts/extract.mjs       inventory JSON รูปตายตัว (fail closed เมื่อพบ stack ที่ไม่รู้จัก)
 scripts/init.mjs          สร้าง/refresh contract (ใช้ STACK_EXTRACTORS เดียวกับ scripts/extract.mjs)
 scripts/payload.mjs       canonical approval payload (deterministic)
@@ -104,7 +142,8 @@ scripts/verify-claim.mjs  ตรวจ file:line citations และ identifier 
 - `lib/canonical.mjs`: `canonicalJson(v)`, `digestOf(v)`, `meaningDigest(zone2Text)`, `policyDigest(policyObj)`, `sourceDigest(manifest)`, `testDigest(manifest)`, `evidenceDigest(record)`, `zone2Drift(signed, current)`, `evidenceDrift(signed, current)`, `sha256Hex(s)`
 - `lib/contract-schema.mjs`: `FRONTMATTER_KEYS`, `BODY_HEADINGS` (18), `ZONE2_HEADINGS` (16), `parseContract(text)`, `validateContract(text)`, `validateFrontmatter(fm)`, `validateClaimRefs(split)`, `parseCertification(section)`, `parseEvidence(section)`, `buildStubBody(endpoint)`, `renderZone1(fm)`, `parseYaml(text)`, `parseDbAccessBlock(sectionText)`, `validateDbAccess(split)`, `validateDbResolution(access, id)`, `DB_RESOLUTIONS`, `DB_RESOLUTION_MEANING`, `DB_RESOLUTIONS_WITH_TABLE`, `DB_RESOLUTIONS_REQUIRING_EVIDENCE`, `SOURCE_ANCHOR_KEYS`
 - `lib/md-io.mjs`: `readContract(path)`, `regenerateZone1({path, frontmatter})`, `writeNewContract({path, frontmatter, body})`
-- `lib/approval-github.mjs`: `verifyZoneApproval({zone, expected, currentDigests, approvalRef, policy, zone2History, fetchReview})`, `payloadDigest(payload)`, `githubFetchReview({owner,repo,pr_id,review_id})`, `fetchRepositoryNodeId({owner,repo})`
+- `lib/approval-github.mjs`: `verifyZoneApproval({zone, expected, currentDigests, approvalRef, policy, zone2History, fetchReview})`, `payloadDigest(payload)`, `githubFetchReview({owner,repo,pr_id,review_id})`, `fetchRepositoryNodeId({owner,repo})`, `signedFreshness(zone, expected, currentDigests)`
+- `lib/approval-advisor.mjs`: `verifyAdvisorApproval({zone, expected, currentDigests, approvalRef, policy, zone2History, readFile})`, `readReviewFile(repoRoot, relPath)`, `parseOutbox(text)`, `seatOf(receipt)`, `seatModelKey(seat)`
 - `scripts/extract.mjs`: `STACK_EXTRACTORS`, `extractApp(repoRoot, appCfg)`, `extractAll(repoRoot)` → `{extractor_version, apps[], spa_callers[], observed_external[]}`
 - `scripts/init.mjs`: `initEndpoint(repoRoot, appId, endpoint, {contractsDir, shortName, domain})`, `findRoute(repoRoot, appId, endpoint, domain)`, `buildFrontmatter(repoRoot, app, route, opts)`
 
