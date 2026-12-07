@@ -1,0 +1,107 @@
+// handoff-validate.test.mjs — skills/handoff/scripts/validate.mjs enforces the
+// rules the handoff skill states in prose: the 48 KiB ceiling (32 KiB target),
+// READ THIS FIRST limits, heading/pointer forms, and pointers that resolve.
+// Each rule has a RED case (a bad file is refused) and a GREEN case.
+// Run: node --test
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, realpathSync } from 'node:fs'
+import { spawnSync, execFileSync } from 'node:child_process'
+import { join, dirname } from 'node:path'
+import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = join(dirname(realpathSync(fileURLToPath(import.meta.url))), '..')
+const SCRIPT = join(ROOT, 'plugins/tmux-teams/skills/handoff/scripts/validate.mjs')
+const HEAD = '### [PM] state 2026-12-08\n'
+
+const sized = (n) => {
+  const line = 'x'.repeat(99) + '\n'
+  let s = HEAD
+  while (Buffer.byteLength(s) + 100 <= n) s += line
+  return s + 'y'.repeat(n - Buffer.byteLength(s) - 1) + '\n'
+}
+
+// Spawn from a directory with a space in its name, as the repo's boot-path rule asks.
+const run = (content, extra = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), 'handoff validate '))
+  try {
+    for (const [rel, body] of Object.entries(extra)) {
+      mkdirSync(dirname(join(dir, rel)), { recursive: true })
+      writeFileSync(join(dir, rel), body)
+    }
+    writeFileSync(join(dir, 'HANDOFF.md'), content)
+    const r = spawnSync(process.execPath, [SCRIPT, join(dir, 'HANDOFF.md')], { encoding: 'utf8' })
+    return { code: r.status, out: r.stdout + r.stderr }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('RED: a 50 KB file is over the ceiling and refused', () => {
+  const r = run(sized(51200))
+  assert.equal(r.code, 1, r.out)
+  assert.match(r.out, /FAIL size 51200 bytes is over the 49152-byte ceiling — rotate superseded blocks/)
+})
+
+test('GREEN: a 30 KB file passes; exactly 49,152 bytes passes with a target warning', () => {
+  const small = run(sized(30720))
+  assert.equal(small.code, 0, small.out)
+  assert.doesNotMatch(small.out, /WARN/)
+  const edge = run(sized(49152))
+  assert.equal(edge.code, 0, edge.out)
+  assert.match(edge.out, /WARN size 49152 bytes is over the 32768-byte target/)
+})
+
+test('RED/GREEN: READ THIS FIRST is ten lines, hard limit', () => {
+  const body = (n) => HEAD + '## 1. READ THIS FIRST\n' + 'line\n'.repeat(n) + '## 2. Next\n'
+  const red = run(body(11))
+  assert.equal(red.code, 1, red.out)
+  assert.match(red.out, /READ THIS FIRST is 11 lines/)
+  assert.equal(run(body(10)).code, 0)
+})
+
+test('RED/GREEN: READ THIS FIRST is 2 KiB, hard limit', () => {
+  const red = run(HEAD + '## 1. READ THIS FIRST\n' + 'z'.repeat(2100) + '\n## 2. Next\n')
+  assert.equal(red.code, 1, red.out)
+  assert.match(red.out, /READ THIS FIRST is 1 lines \/ 2100 bytes/)
+})
+
+test('RED/GREEN: a pointer resolves to a file that exists', () => {
+  const pointer = '### [PR] attestation rules → archived 2026-10-30: docs/history/handoff-archive-20261030.md\n'
+  const red = run(HEAD + pointer)
+  assert.equal(red.code, 1, red.out)
+  assert.match(red.out, /pointer resolves to nothing: docs\/history\/handoff-archive-20261030.md/)
+  const green = run(HEAD + pointer, { 'docs/history/handoff-archive-20261030.md': 'archived\n' })
+  assert.equal(green.code, 0, green.out)
+})
+
+test('RED: a malformed pointer or block heading is refused', () => {
+  const r = run(HEAD + '## [PR] old → archived: docs/history/x.md\n### [PR]\n')
+  assert.equal(r.code, 1, r.out)
+  assert.match(r.out, /a pointer is `### \[<tag>\] <what> → archived YYYY-MM-DD: <path>`/)
+  assert.match(r.out, /a block heading is `### \[<tag>\] <what>`/)
+})
+
+test('GREEN: a git-ignored sidecar that is absent here warns instead of failing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'handoff validate git '))
+  try {
+    execFileSync('git', ['init', '-q', dir])
+    writeFileSync(join(dir, '.gitignore'), '.local/\n')
+    writeFileSync(join(dir, 'HANDOFF.md'), HEAD + '### [PM] state → sidecar: .local/pm.md\n')
+    const r = spawnSync(process.execPath, [SCRIPT, join(dir, 'HANDOFF.md')], { encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stdout)
+    assert.match(r.stdout, /WARN line 2: pointer .local\/pm.md is machine-local/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the skill tells the writer to run the validator before committing', () => {
+  const skill = readFileSync(join(ROOT, 'plugins/tmux-teams/skills/handoff/SKILL.md'), 'utf8')
+  const finish = skill.slice(skill.indexOf('## Before you finish'))
+  assert.ok(finish.replace(/\s+/g, ' ').includes('node <plugin-root>/skills/handoff/scripts/validate.mjs HANDOFF.md'),
+    'Before you finish no longer names the validator')
+  assert.ok(finish.replace(/\s+/g, ' ').includes('do not commit on exit 1'),
+    'the validator exit 1 no longer stops the commit')
+})
