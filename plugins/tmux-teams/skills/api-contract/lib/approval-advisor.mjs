@@ -18,6 +18,7 @@ const RECEIPT_SCHEMA = 'acp-session-receipt';
 const RECEIPT_SCHEMA_VERSION = 'acp-session-receipt.v1';
 const MAX_BYTES = 1024 * 1024;
 
+const FULL_SHA_RE = /^[0-9a-f]{40}$/;
 const sha256Bytes = (b) => `sha256:${createHash('sha256').update(b).digest('hex')}`;
 
 /** seat ของ receipt = `<worker>:<effective_identity>` */
@@ -36,8 +37,16 @@ export function readReviewFile(repoRoot, relPath) {
     throw new Error(`path ต้องอยู่ใต้ ${ADVISOR_REVIEWS_DIR}: ${relPath}`);
   }
   const abs = assertContainedPath(repoRoot, path.join(repoRoot, relPath), relPath);
+  // ทุก component ตั้งแต่ docs/ ถึงไฟล์ต้องไม่ใช่ symlink (กัน ancestor ชี้ออกนอก reviews)
+  const parts = relPath.split('/');
+  for (let i = 1; i <= parts.length; i += 1) {
+    const st = fs.lstatSync(path.join(repoRoot, ...parts.slice(0, i)));
+    if (st.isSymbolicLink()) throw new Error(`${parts.slice(0, i).join('/')} เป็น symlink — path หลักฐานทุก component ต้องไม่ใช่ symlink`);
+  }
   const st = fs.lstatSync(abs);
-  if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_BYTES) throw new Error(`${relPath} ต้องเป็น regular file (ไม่ใช่ symlink) ขนาดไม่เกิน 1MB`);
+  if (!st.isFile() || st.size > MAX_BYTES) throw new Error(`${relPath} ต้องเป็น regular file (ไม่ใช่ symlink) ขนาดไม่เกิน 1MB`);
+  const reviewsReal = fs.realpathSync(path.join(repoRoot, ADVISOR_REVIEWS_DIR));
+  if (!fs.realpathSync(abs).startsWith(reviewsReal + path.sep)) throw new Error(`${relPath} realpath อยู่นอก ${ADVISOR_REVIEWS_DIR}`);
   return fs.readFileSync(abs);
 }
 
@@ -109,6 +118,9 @@ export async function verifyAdvisorApproval({
     if (receipt.operation_outcome !== 'succeeded') {
       reasons.push(`receipt operation_outcome = ${receipt.operation_outcome} ไม่ใช่ succeeded`);
     }
+    if (typeof receipt.task_id !== 'string' || receipt.task_id.trim() === '') {
+      reasons.push('receipt task_id ต้องเป็น string ที่ไม่ว่าง');
+    }
     if (seatOf(receipt) !== approvalRef.seat) {
       reasons.push(`seat ของ receipt (${seatOf(receipt)}) ไม่ตรง approval_ref.seat (${approvalRef.seat})`);
     }
@@ -124,10 +136,13 @@ export async function verifyAdvisorApproval({
 
   if (outboxText != null) {
     const ob = parseOutbox(outboxText);
-    if (receipt && ob.teamDone !== receipt.task_id) {
-      reasons.push(`outbox ไม่ได้ปิดด้วย TEAM_DONE ${receipt.task_id} — ไม่ผูกกับ receipt`);
+    if (!receipt || ob.teamDone == null || ob.teamDone === '' || ob.teamDone !== receipt.task_id) {
+      reasons.push(`outbox ไม่ได้ปิดด้วย TEAM_DONE ${receipt?.task_id} — ไม่ผูกกับ receipt`);
     }
-    if (ob.reviewedHead.length !== 1 || ob.reviewedHead[0] !== expected.reviewed_commit) {
+    if (!FULL_SHA_RE.test(String(expected.reviewed_commit))) {
+      reasons.push(`reviewed_commit ต้องเป็น SHA 40 หลักตัวพิมพ์เล็กในโหมด advisor-receipt (${expected.reviewed_commit})`);
+    }
+    if (ob.reviewedHead.length !== 1 || !FULL_SHA_RE.test(ob.reviewedHead[0]) || ob.reviewedHead[0] !== expected.reviewed_commit) {
       reasons.push(`REVIEWED_HEAD ของ outbox (${ob.reviewedHead.join(',') || 'ไม่มี'}) ไม่ตรง reviewed_commit (${expected.reviewed_commit})`);
     }
     if (ob.verdict.length !== 1 || !ADVISOR_APPROVE_VERDICTS.includes(ob.verdict[0].toUpperCase())) {

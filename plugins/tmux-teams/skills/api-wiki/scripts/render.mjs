@@ -757,7 +757,7 @@ export async function runRender(options = {}) {
     source_revision: headRevision || undefined,
     working_tree_dirty: dirty === true,
     approval_verified_at: approvalVerifiedAt,
-    ...(approvalReport?.approval?.source ? { approval_source: approvalReport.approval.source } : {}),
+    ...(approvalReport?.approval?.source === 'advisor-receipt' ? { approval_source: 'advisor-receipt' } : {}),
     built_at: builtAt,
     renderer_version: RENDERER_VERSION,
     inventory_digest: inventoryDigest,

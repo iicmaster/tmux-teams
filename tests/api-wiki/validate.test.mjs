@@ -1759,7 +1759,7 @@ test('validate advisor-receipt (f): policy ไม่มี approval.source → g
   const repo = buildAdvisorCase(POLICY_YML);
   const rep = await validate(repo, { deps: await makeDeps(repo, { fetchReview: reviewWith(null) }) });
   assert.equal(rep.valid, false);
-  assert.equal(rep.approval.source, 'github');
+  assert.equal('source' in rep.approval, false, 'โหมด github ไม่มี key approval.source ต้องไม่เพิ่ม field');
   assert.ok(rep.findings.some((f) => f.code === 'invalid_approval' && f.detail.includes('policy ไม่ได้เปิด approval.source: advisor-receipt')), JSON.stringify(rep.findings));
 });
 
@@ -1769,4 +1769,26 @@ test('validate advisor-receipt: approval.source ไม่รู้จัก = fa
   assert.equal(rep.valid, false);
   assert.ok(rep.findings.some((f) => f.code === 'policy_invalid'));
   assert.ok(rep.findings.some((f) => f.code === 'invalid_approval'));
+});
+
+test('validate advisor-receipt r1-4: approval.source null / ว่าง = policy_invalid (ไม่ถอยไป github)', async () => {
+  for (const v of ['null', '""', '~']) {
+    const repo = buildAdvisorCase(ADVISOR_POLICY_YML.replace('source: advisor-receipt', `source: ${v}`));
+    const rep = await validate(repo, { deps: await makeDeps(repo, { fetchReview: reviewWith(null) }) });
+    assert.equal(rep.valid, false, `source: ${v}`);
+    assert.ok(rep.findings.some((f) => f.code === 'policy_invalid'), `source: ${v} ${JSON.stringify(rep.findings)}`);
+  }
+});
+
+test('validate r1-5: policy ไม่มี approval.source → report.approval มี key ชุดเดียวกับ main (ไม่มี source)', async () => {
+  const repo = makeRepo({
+    routes: [route('api', 'GET', '/')],
+    mappingEntries: [{ app_id: 'api', endpoint: 'GET /' }],
+    mds: [{ appId: 'api', endpoint: 'GET /' }],
+  });
+  const rep = await validate(repo);
+  // ลำดับ key ของ main 8fdeee7
+  assert.deepEqual(Object.keys(rep.approval), ['verified_at', 'policy_digest', 'source_revision', 'working_tree_dirty', 'worktree_digest', 'source_inputs', 'byEndpoint']);
+  const adv = await validate(buildAdvisorCase(ADVISOR_POLICY_YML));
+  assert.equal(adv.approval.source, 'advisor-receipt');
 });

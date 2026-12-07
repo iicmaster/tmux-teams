@@ -65,7 +65,7 @@ unresolved_candidates: []
 
 ```yaml
 approval:
-  source: advisor-receipt          # ไม่มี key = github · ค่าอื่น = policy_invalid (fail closed)
+  source: advisor-receipt          # ไม่มี key = github (output เดิมทุก byte) · null/ว่าง/ค่าอื่น = policy_invalid (fail closed)
   zone2_seats:
     - "codex:gpt-6-luna[max]"      # <lane>:<effective_identity> ต้อง quote เพราะมี : และ [
   zone3_seats:
@@ -90,7 +90,7 @@ approval_ref:
   payload_digest: sha256:<payload_digest>
 ```
 
-`lib/approval-advisor.mjs` ตรวจ: sha256 ของสองไฟล์ตรง ref · ไฟล์เป็น regular file ใต้ `docs/api/reviews/` (ไม่ใช่ symlink) · receipt schema v1 + `identity_status: matched` + `operation_outcome: succeeded` · `<worker>:<effective_identity>` = `seat` และอยู่ใน `zoneN_seats` · `TEAM_DONE` ผูก `task_id` · `REVIEWED_HEAD` = `reviewed_commit` · `PAYLOAD_DIGEST` และ `payload_digest` = payload ที่ต้องเซ็น · VERDICT อยู่ใน APPROVE/ACCEPT — ข้อใดไม่ผ่าน = `INVALID_APPROVAL`; digest เปลี่ยนหลังรับรอง = `STALE` ตามเดิม · ref แบบ advisor ภายใต้ policy github = `INVALID_APPROVAL` (กัน downgrade/สลับแหล่ง)
+`lib/approval-advisor.mjs` ตรวจ: sha256 ของสองไฟล์ตรง ref · ไฟล์เป็น regular file ใต้ `docs/api/reviews/` โดยทุก component ของ path ไม่ใช่ symlink และ realpath อยู่ใต้ realpath ของ `docs/api/reviews/` · receipt schema v1 + `task_id` เป็น string ไม่ว่าง + `identity_status: matched` + `operation_outcome: succeeded` · `<worker>:<effective_identity>` = `seat` และอยู่ใน `zoneN_seats` · ต้องมี `TEAM_DONE` ที่ผูก `task_id` · `reviewed_commit` และ `REVIEWED_HEAD` เป็น SHA 40 หลักตัวพิมพ์เล็กและเท่ากัน (โหมด github คงกติกาเดิม) · `PAYLOAD_DIGEST` และ `payload_digest` = payload ที่ต้องเซ็น · VERDICT อยู่ใน APPROVE/ACCEPT — ข้อใดไม่ผ่าน = `INVALID_APPROVAL`; digest เปลี่ยนหลังรับรอง = `STALE` ตามเดิม · ref แบบ advisor ภายใต้ policy github = `INVALID_APPROVAL` (กัน downgrade/สลับแหล่ง)
 
 **Separation of duties:** เทียบ seat โดยตัด `[effort]` ท้ายออก (`codex:gpt-6-luna[max]` กับ `codex:gpt-6-luna[high]` = ผู้เซ็นเดียวกัน) แทน `node_id`; model ต่างกันใน lane เดียวกันนับเป็นอิสระ
 

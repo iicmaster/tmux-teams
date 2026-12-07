@@ -47,14 +47,14 @@ function receiptJson({ worker = 'codex', identity = 'gpt-6-luna[max]', status = 
   }, null, 2) + '\n';
 }
 
-function outboxText({ head = HEAD, verdict = 'APPROVE', payload, taskId = 'rev-1' } = {}) {
-  return `REVIEWED_HEAD: ${head}\nVERDICT: ${verdict}\nPAYLOAD_DIGEST: ${payload}\n\nไม่มีข้อค้าน\nTEAM_DONE ${taskId}\n`;
+function outboxText({ head = HEAD, verdict = 'APPROVE', payload, taskId = 'rev-1', teamDone = true } = {}) {
+  return `REVIEWED_HEAD: ${head}\nVERDICT: ${verdict}\nPAYLOAD_DIGEST: ${payload}\n\nไม่มีข้อค้าน\n${teamDone ? `TEAM_DONE ${taskId}\n` : ''}`;
 }
 
-function world({ zone = 2, seat = SEAT, receipt = {}, outbox = {}, seats, history = [], tamper, refOver = {} } = {}) {
+function world({ zone = 2, seat = SEAT, receipt = {}, outbox = {}, seats, history = [], tamper, refOver = {}, expectedOver = {} } = {}) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'api-advisor-'));
   fs.mkdirSync(path.join(repo, 'docs/api/reviews'), { recursive: true });
-  const expected = expectedPayload(zone);
+  const expected = expectedPayload(zone, expectedOver);
   const pd = payloadDigest(expected);
   const rText = receiptJson(receipt);
   const oText = outboxText({ payload: pd, ...outbox });
@@ -206,6 +206,65 @@ test('schema: approval_ref แบบ advisor-receipt ผ่าน; github เด
 test('render: Provenance แสดงแหล่งรับรองเมื่อ report มี approval.source', async () => {
   const { renderProvenanceList } = await import('../../plugins/tmux-teams/skills/api-wiki/lib/render-page.mjs');
   assert.match(renderProvenanceList({ approval_source: 'advisor-receipt' }), /<dt>approval_source<\/dt><dd>advisor-receipt \(ไฟล์ใน repo/);
-  assert.match(renderProvenanceList({ approval_source: 'github' }), /<dt>approval_source<\/dt><dd>github<\/dd>/);
+  assert.doesNotMatch(renderProvenanceList({ approval_source: 'github' }), /approval_source/);
   assert.doesNotMatch(renderProvenanceList({}), /approval_source/);
+});
+
+// ---- regression จาก luna r1 (b33f525) ----------------------------------------------
+
+test('advisor r1-1: receipt.task_id null + outbox ไม่มี TEAM_DONE → INVALID_APPROVAL', async () => {
+  const { args } = world({ receipt: { taskId: null }, outbox: { teamDone: false } });
+  const r = await verifyAdvisorApproval(args);
+  assert.equal(r.status, 'INVALID_APPROVAL');
+  assert.match(reasonsOf(r), /receipt task_id ต้องเป็น string ที่ไม่ว่าง/);
+});
+
+test('advisor r1-1b: task_id ถูกต้องแต่ outbox ไม่มี TEAM_DONE → INVALID_APPROVAL', async () => {
+  const { args } = world({ outbox: { teamDone: false } });
+  const r = await verifyAdvisorApproval(args);
+  assert.equal(r.status, 'INVALID_APPROVAL');
+  assert.match(reasonsOf(r), /ไม่ได้ปิดด้วย TEAM_DONE rev-1/);
+});
+
+test('advisor r1-2: reviewed_commit / REVIEWED_HEAD แบบสั้น 7 ตัวหรือพิมพ์ใหญ่ → INVALID_APPROVAL', async () => {
+  const short = world({ expectedOver: { reviewed_commit: 'ddddddd' }, outbox: { head: 'ddddddd' } });
+  const r = await verifyAdvisorApproval(short.args);
+  assert.equal(r.status, 'INVALID_APPROVAL');
+  assert.match(reasonsOf(r), /reviewed_commit ต้องเป็น SHA 40 หลักตัวพิมพ์เล็ก/);
+  const upper = world({ expectedOver: { reviewed_commit: 'D'.repeat(40) }, outbox: { head: 'D'.repeat(40) } });
+  const r2 = await verifyAdvisorApproval(upper.args);
+  assert.equal(r2.status, 'INVALID_APPROVAL');
+  assert.match(reasonsOf(r2), /reviewed_commit ต้องเป็น SHA 40 หลักตัวพิมพ์เล็ก/);
+});
+
+test('advisor r1-3: symlink ที่ ancestor ใต้ docs/api/reviews ชี้ไปที่อื่นใน repo → INVALID_APPROVAL', async () => {
+  const w = world();
+  const other = path.join(w.repo, 'elsewhere');
+  fs.mkdirSync(other);
+  fs.renameSync(path.join(w.repo, 'docs/api/reviews/r.receipt.json'), path.join(other, 'r.receipt.json'));
+  fs.symlinkSync(other, path.join(w.repo, 'docs/api/reviews/sub'));
+  w.args.approvalRef.receipt_path = 'docs/api/reviews/sub/r.receipt.json';
+  const r = await verifyAdvisorApproval(w.args);
+  assert.equal(r.status, 'INVALID_APPROVAL');
+  assert.match(reasonsOf(r), /symlink/);
+});
+
+test('advisor r1-3b: docs/api/reviews เองเป็น symlink → INVALID_APPROVAL', async () => {
+  const w = world();
+  const real = path.join(w.repo, 'realreviews');
+  fs.renameSync(path.join(w.repo, 'docs/api/reviews'), real);
+  fs.symlinkSync(real, path.join(w.repo, 'docs/api/reviews'));
+  const r = await verifyAdvisorApproval(w.args);
+  assert.equal(r.status, 'INVALID_APPROVAL');
+  assert.match(reasonsOf(r), /symlink/);
+});
+
+test('render r1-5: Provenance ไม่มี approval_source = HTML เหมือน main ทุก byte; แถวแสดงเฉพาะ advisor-receipt', async () => {
+  const { renderProvenanceList } = await import('../../plugins/tmux-teams/skills/api-wiki/lib/render-page.mjs');
+  const prov = { contract_path: 'docs/api/contracts/api/get--x.md', md_sha256: 'sha256:' + 'a'.repeat(64), source_revision: 'd'.repeat(40), working_tree_dirty: false, approval_verified_at: '2026-12-08T00:00:00.000Z', built_at: '2026-12-08T00:00:00.000Z', renderer_version: 'rv', inventory_digest: 'sha256:' + 'b'.repeat(64) };
+  // snapshot จาก main 8fdeee7 (renderProvenanceList ของ main ด้วย input เดียวกัน)
+  const MAIN = "    <h2>Provenance</h2>\n    <dl class=\"provenance-list\">\n      <dt>contract_path</dt><dd>docs/api/contracts/api/get--x.md</dd>\n      <dt>md_sha256</dt><dd>sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</dd>\n      <dt>contract_git_blob_oid</dt><dd>—</dd>\n      <dt>source_revision</dt><dd>dddddddddddddddddddddddddddddddddddddddd</dd>\n      <dt>working_tree_dirty</dt><dd>ไม่</dd>\n      <dt>approval_verified_at</dt><dd>2026-12-08T00:00:00.000Z</dd>\n      <dt>built_at</dt><dd>2026-12-08T00:00:00.000Z</dd>\n      <dt>renderer_version</dt><dd>rv</dd>\n      <dt>inventory_digest</dt><dd>sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</dd>\n    </dl>\n    <p class=\"snapshot-note\">ข้อมูลบนหน้านี้เป็น snapshot ณ เวลา build — md_sha256 ผูกกับ bytes ของ MD ที่นำมา render หน้านี้เท่านั้น</p>";
+  assert.equal(renderProvenanceList(prov), MAIN);
+  assert.equal(renderProvenanceList({ ...prov, approval_source: 'github' }), MAIN);
+  assert.match(renderProvenanceList({ ...prov, approval_source: 'advisor-receipt' }), /<dt>approval_source<\/dt>/);
 });

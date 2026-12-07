@@ -720,7 +720,10 @@ export async function runValidation(options = {}) {
       return deps.githubFetchReview({ owner, repo, pr_id, review_id });
     });
   // แหล่งรับรอง: ไม่มี key = github ตามเดิม · advisor-receipt = opt-in · ค่าอื่น fail closed
-  const approvalSource = policy?.approval?.source ?? 'github';
+  // ไม่มี key = github (output เดิมทุก byte) · มี key แล้วค่าเป็น null/ว่าง/ไม่รู้จัก = fail closed
+  const hasApprovalSource = policy?.approval != null && typeof policy.approval === 'object'
+    && Object.prototype.hasOwnProperty.call(policy.approval, 'source');
+  const approvalSource = hasApprovalSource ? policy.approval.source : 'github';
   if (!['github', 'advisor-receipt'].includes(approvalSource)) {
     invalid('policy_invalid', `contract-policy.yml approval.source=${approvalSource} ไม่รู้จัก (github | advisor-receipt)`);
   }
@@ -1005,7 +1008,7 @@ export async function runValidation(options = {}) {
     approval: {
       // มติ 14: ไม่รับจาก cache — เวลานี้คือเวลาที่ตรวจจริงรอบนี้ (null = ยังไม่มี approval ให้ตรวด/ตรวจไม่ได้ทั้งหมด)
       verified_at: anyApprovalChecked ? new Date().toISOString() : null,
-      source: approvalSource,
+      ...(hasApprovalSource ? { source: approvalSource } : {}),
       policy_digest: deps.policyDigest(policy),
       source_revision: gitOps.headRevision?.() ?? null,
       working_tree_dirty: gitOps.isDirty?.() ?? null,
