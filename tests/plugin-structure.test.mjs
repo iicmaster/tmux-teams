@@ -14,7 +14,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PLUGIN = join(ROOT, 'plugins/tmux-teams')
 const SKILLS = ['tmux-teams', 'tmux-teams-setup', 'party-mode', 'party-auto', 'party-advise', 'sqthink',
   'graph-setup', 'claude-advisor', 'codex-advisor', 'agy-advisor', 'oc-advisor', 'handoff',
-  'learn', 'pm-delegation', 'test-quality', 'lane-setup', 'requirement-audit', 'release']
+  'learn', 'pm-delegation', 'test-quality', 'lane-setup', 'requirement-audit', 'release',
+  'api-contract', 'api-wiki']
 const RELEASE_VERSION = '0.57.0'
 // The Stage 1 CLI entry points went on 2026-07-29 and the rest of the phase
 // subsystem — nine scripts, its gate, its store and its exporter — went on
@@ -1363,4 +1364,24 @@ test('learn skill is project-agnostic and preserves proposal-first learning gate
   const delegationSection = readme.match(/\*\*Delegation\*\*([\s\S]*?)\*\*Parties\*\*/)?.[1] ?? ''
   assert.match(delegationSection, /- `tmux-teams:handoff`[\s\S]*\n- `tmux-teams:learn` — /,
     'README.md must list tmux-teams:learn under Delegation right after tmux-teams:handoff')
+})
+
+test('semantic anchors: api-contract & api-wiki are repo-agnostic, decoupled from pilot repos, and sibling-wired', () => {
+  const contractSkill = readText(join(PLUGIN, 'skills/api-contract/SKILL.md'))
+  const wikiSkill = readText(join(PLUGIN, 'skills/api-wiki/SKILL.md'))
+  assert.ok(contractSkill.includes('repo-config.mjs'), 'api-contract/SKILL.md must document repo-config auto-detect/config')
+  assert.ok(wikiSkill.includes('skills/api-contract/lib/contract-schema.mjs'), 'api-wiki/SKILL.md must reference shared contract-schema.mjs')
+  assert.ok(existsSync(join(PLUGIN, 'skills/api-wiki', '../api-contract/lib/contract-schema.mjs')),
+    'sibling lookup ../api-contract/lib/contract-schema.mjs must resolve')
+  for (const dir of ['skills/api-contract', 'skills/api-wiki']) {
+    const walk = (p) => readdirSync(p, { withFileTypes: true }).flatMap((e) => {
+      const full = join(p, e.name)
+      return e.isDirectory() ? walk(full) : [full]
+    })
+    for (const f of walk(join(PLUGIN, dir))) {
+      const txt = readText(f)
+      assert.doesNotMatch(txt, /cstp-recovery|api\.cstp\.or\.th|\/Users\/ngs|u_cer|ev_event|certificateEditCtrl2|\.agents\/specs\/tickets\//i,
+        `${f}: leaked pilot-repo or machine-home reference`)
+    }
+  }
 })

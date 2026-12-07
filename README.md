@@ -57,7 +57,7 @@ release: [plugins/tmux-teams/docs/UPGRADING.md](plugins/tmux-teams/docs/UPGRADIN
 The review gate declares no OS sandbox; why, and what it checks instead, is
 [ADR 0006](plugins/tmux-teams/docs/adr/0006-the-review-gate-stops-declaring-bwrap.md).
 
-## 4. The eighteen skills
+## 4. The twenty skills
 
 **Entry and orchestration**
 
@@ -94,6 +94,11 @@ The review gate declares no OS sandbox; why, and what it checks instead, is
 **Graph**
 
 - `tmux-teams:graph-setup` — first run: interviews until the declaration is complete, then validates it.
+
+**API documentation and verification**
+
+- `tmux-teams:api-contract` — extract Zone-1 endpoint contracts (Laravel / CodeIgniter 3 auto-detect or config), verify citations, and build GitHub PR approval payloads.
+- `tmux-teams:api-wiki` — reconcile repository endpoint inventory, validate digests/approvals (with optional `--strict-diagrams`), and render a zero-runtime static local HTML wiki with SVG diagrams.
 
 Each advisor returns a round-table rather than a single voice; ask more than
 one on a hard call, because where they disagree is the finding, and two seats
