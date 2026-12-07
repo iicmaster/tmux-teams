@@ -140,7 +140,7 @@ body headings (18 ตามลำดับ): `ELI5, ELI10, ELI15, Expert, Reques
 
   **Go name resolution = default-deny (grammar ปิด)** — ทุก identifier ที่ proof พึ่ง (receiver, ตัวแปร group, gin alias, ชื่อ factory, handler ident, range var) เชื่อได้ก็ต่อเมื่อ *ทุกการปรากฏ* ของ token ในฟังก์ชันที่ครอบ (รวม signature) อยู่ในรายการนี้เท่านั้น:
   - binding — local ต้องมีพอดี 1 ตัว · ชื่อระดับ package/file (import alias, func ในแพ็กเกจ) ต้องมี 0 ตัว: B1 parameter/receiver · B2 `x := <RHS>` ต้นประโยคที่ depth 1 · B3 `for _, x := range <literal>` ที่ depth 1
-  - การอ่าน: R1 `x.Sel` · R2 `x(` · R3 argument (`(x`/`, x` ตามด้วย `,`/`)`) · R4 element/value ใน composite (`{x,` `K: x}`) · R5 `return x` · R6 ชื่อชนิด `T{`
+  - การอ่าน: R1 `x.Sel` · R2 `x(` · R3 argument (`(x`/`, x` ตามด้วย `,`/`)`) · R4 element/value ใน composite (`{x,` `K: x}`) · R5 `return x` · R6 `x {` (ชื่อชนิดใน composite `T{`/`&T{` หรือค่าก่อน block เช่น `if x {`)
   - RHS ที่รับ: `<ginAlias>.New()`/`.Default()` (alias import gin) · factory `F()`/`pkg.F()` ใน module ที่มี `return v` ตัวเดียวที่ depth 1 · `<p>.Group("lit", mw...)`
   - parameter = engine เมื่อ **ทุก** call site resolve receiver type ได้ (`T{}`/`&T{}`/`F()`→`*T`/`x :=`/range literal) และส่ง engine ที่ middleware ตรงกัน — resolve ไม่ได้แม้ call site เดียว = ไม่พิสูจน์
   - รูปอื่นทั้งหมด (`x =`, `x, y :=`, `var`/`var (...)`, func literal param, named result, `&x`, `x++`, เทียบค่า ฯลฯ) = route `unresolved` (`receiver_origin_unproven` / `handler_binding_unproven`) โดย prefix ว่าง ไม่เดา

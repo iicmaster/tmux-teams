@@ -741,3 +741,76 @@ test('r3: call site ที่พิสูจน์ engine อยู่ในไ�
   const plain = miniRepo(t, { 'mod.go': mod, 'caller.go': `package main\n\n${caller}` });
   assert.equal(byEndpoint(extractGo(plain, '.', 'api').routes)['GET /m'].state, 'resolved_static');
 });
+
+test('r4: method value / receiver เป็น expression = call site ที่มองไม่เห็น → unresolved', (t) => {
+  const mk = (extra) => miniRepo(t, {
+    'main.go': `package main
+
+${GIN}
+type M struct{}
+
+func (m *M) RegisterRoutes(r gin.IRouter) {
+	r.GET("/m", h)
+}
+
+func newM() *M { return &M{} }
+
+func main() {
+	e := gin.New()
+	api := e.Group("/v1")
+	m := &M{}
+	m.RegisterRoutes(e)
+	${extra}
+}
+
+func h(c *gin.Context) {}
+`,
+  });
+  for (const extra of ['newM().RegisterRoutes(api)', '(*M).RegisterRoutes(m, api)', 'f := m.RegisterRoutes\n\tf(api)']) {
+    const r = byEndpoint(extractGo(mk(extra), '.', 'api').routes)['GET /m'];
+    assert.deepEqual(codesOf(r), ['receiver_origin_unproven'], extra);
+  }
+  assert.equal(byEndpoint(extractGo(mk(''), '.', 'api').routes)['GET /m'].state, 'resolved_static');
+});
+
+test('r4: call site บนชนิดที่ไม่ได้ประกาศ method เอง (embedding / interface) = unresolved', (t) => {
+  const base = `package main
+
+${GIN}
+type M struct{}
+
+func (m *M) RegisterRoutes(r gin.IRouter) {
+	r.GET("/m", h)
+}
+
+type Registrar interface {
+	RegisterRoutes(gin.IRouter)
+}
+
+type App struct{ *M }
+
+func NewReg() Registrar { return &M{} }
+
+func h(c *gin.Context) {}
+`;
+  const caller = (extra) => `package main
+
+${GIN}
+func main() {
+	e := gin.New()
+	api := e.Group("/v1")
+	m := &M{}
+	m.RegisterRoutes(e)
+	${extra}
+}
+`;
+  for (const extra of ['a := &App{}\n\ta.RegisterRoutes(api)', 'x := NewReg()\n\tx.RegisterRoutes(api)']) {
+    const root = miniRepo(t, { 'mod.go': base, 'main.go': caller(extra) });
+    const m = byEndpoint(extractGo(root, '.', 'api').routes)['GET /m'];
+    assert.deepEqual(codesOf(m), ['receiver_origin_unproven'], extra);
+    assert.match(m.reasons[0].detail, /ไม่ได้ประกาศ RegisterRoutes เอง/);
+  }
+  // positive control: method spec ใน interface ระดับ package ไม่นับเป็น call site
+  const ok = byEndpoint(extractGo(miniRepo(t, { 'mod.go': base, 'main.go': caller('') }), '.', 'api').routes)['GET /m'];
+  assert.equal(ok.state, 'resolved_static', JSON.stringify(ok.reasons));
+});

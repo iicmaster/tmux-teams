@@ -3,7 +3,7 @@
 // handler ident, range var) เชื่อได้ก็ต่อเมื่อ "ทุกการปรากฏ" ของ token ในฟังก์ชันที่ครอบ (รวม signature) อยู่ใน grammar ปิด:
 //   binding (ต้องมีพอดี 1 ตัวสำหรับ local · 0 ตัวสำหรับชื่อระดับ package/file):
 //     B1 parameter/receiver ใน signature · B2 `x := <RHS>` ต้นประโยค ที่ depth 1 · B3 `for _, x := range <literal>` ที่ depth 1
-//   การอ่าน: R1 `x.Sel` · R2 `x(` · R3 argument `(x` / `, x` ตามด้วย `,` `)` · R4 element/value ใน composite `{x,` `K: x}` · R5 `return x` · R6 ชื่อชนิด `T{`
+//   การอ่าน: R1 `x.Sel` · R2 `x(` · R3 argument `(x` / `, x` ตามด้วย `,` `)` · R4 element/value ใน composite `{x,` `K: x}` · R5 `return x` · R6 `x {` (ชื่อชนิดใน composite `T{`/`&T{` หรือค่าก่อน block เช่น `if x {`)
 //   รูปอื่นใด (`x =`, `x, y :=`, `var`, func literal param, named result, `&x`, `x++`, `x == ...` ฯลฯ) = route ที่พึ่ง x เป็น unresolved
 // RHS ที่อนุญาต: `<ginAlias>.New()`/`.Default()` · factory `F()`/`pkg.F()` ที่มี `return v` ตัวเดียว · `<p>.Group("lit", mw...)`
 // parameter = engine เมื่อทุก call site resolve receiver type ได้ (`T{}`/`&T{}`/`F()`→*T/`x :=`/range literal) และส่ง engine เดียวกัน
@@ -254,7 +254,7 @@ function classifyName(fn, name) {
       continue;
     }
     if (LHS_AFTER.test(after)) { bad.push(p); continue; }
-    if (/^\s*\{/.test(after)) continue; // R6 ชื่อชนิดใน composite literal T{ / &T{
+    if (/^\s*\{/.test(after)) continue; // R6 `x {`: ชื่อชนิดใน composite T{ / &T{ หรือค่าก่อน block (ไม่ใช่ binding)
     if (pn === '&' && prevNs.slice(-2) !== '&&') { bad.push(p); continue; }
     if (/^\s*\.\s*[A-Za-z_]/.test(after) || /^\s*\(/.test(after)) continue; // R1 R2
     const io = innerOpen(s, fn.bodyOpen + 1, p);
@@ -384,14 +384,28 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
     stats.callsite_scans += 1;
     const re = new RegExp(`(?<![\\w.])(?:([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)\\s*\\.\\s*)?${escRe(name)}\\s*\\(`, 'g');
     const out = [];
+    let stray = null;
+    const any = new RegExp(`(?<!\\w)${escRe(name)}(?!\\w)`, 'g');
+    const tail = new RegExp(`${escRe(name)}\\s*\\($`);
     for (const g of files) {
+      const known = new Set();
       for (const sm of g.masked.matchAll(re)) {
+        known.add(sm.index + sm[0].search(tail));
         if (/func\s*(?:\([^)]*\)\s*)?$/.test(g.masked.slice(Math.max(0, sm.index - 120), sm.index))) continue; // บรรทัดประกาศ
         out.push({ g, pos: sm.index, recv: sm[1] ?? null, open: sm.index + sm[0].length - 1 });
       }
+      // ทุกการปรากฏของชื่อใน module ต้องเป็น: ประกาศ · call ที่ receiver เป็น ident chain · ต้นบรรทัด `N(` (method spec ใน interface)
+      // อื่นใด (method value, `x().N(`, `(*T).N(`) = call site ที่ไม่เห็น → พิสูจน์ "ทุก call site" ไม่ได้
+      for (const am of g.masked.matchAll(any)) {
+        if (stray || known.has(am.index)) continue;
+        const lineStart = g.masked.lastIndexOf('\n', am.index - 1) + 1;
+        if (/^\s*$/.test(g.masked.slice(lineStart, am.index)) && /^\s*\(/.test(g.masked.slice(am.index + name.length))) continue;
+        stray = `${g.rel}:${lineOf(g.code, am.index)}`;
+      }
     }
-    siteIndex.set(name, out);
-    return out;
+    const res = { sites: out, stray };
+    siteIndex.set(name, res);
+    return res;
   }
 
   /** ชนิดของ expression [start,end): T{}/&T{}/pkg.T{} · F()/pkg.F() ที่ return T/*T — qualifier ต้องไม่ชน local */
@@ -489,16 +503,23 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
     const idx = fn.params.indexOf(v);
     let agreed = null;
     let err = null;
-    for (const s of sitesOf(fn.name)) {
+    const { sites, stray } = sitesOf(fn.name);
+    if (stray) err = `${fn.name} ปรากฏที่ ${stray} ในรูปที่ไม่ใช่ call site ที่ตรวจได้ (method value/receiver เป็น expression)`;
+    for (const s of err ? [] : sites) {
       const fn2 = fnAt(s.g, s.pos);
       const at = `${s.g.rel}:${lineOf(s.g.code, s.pos)}`;
       let range = null;
+      if (fn.recvType && !s.recv) continue; // ไม่มี receiver = func คนละตัว/method spec ใน interface ไม่ใช่ call ของ method นี้
       if (!fn2) { err = `call site ${at} อยู่นอก func`; break; }
       if (fn.recvType) {
-        if (!s.recv) continue; // เรียกแบบไม่มี receiver = func คนละตัว ไม่ใช่ method นี้
         const t = s.recv.includes('.') ? null : typesOfIdent(s.g, fn2, s.recv, s.pos, 0);
         if (!t) { err = `call site ${at}: ชนิดของ receiver ${s.recv} resolve ไม่ได้`; break; }
-        if (!t.types.some((x) => x.dir === fn.file.dir && x.type === fn.recvType)) continue;
+        // ชนิดอื่นข้ามได้เฉพาะเมื่อประกาศ method ชื่อนี้เอง (ไม่ใช่ embedding/interface ที่อาจ forward มาที่ method นี้)
+        const mine = (x) => x.dir === fn.file.dir && x.type === fn.recvType;
+        const owns = (x) => funcs.some((y) => y.file.dir === x.dir && y.recvType === x.type && y.name === fn.name);
+        const foreign = t.types.find((x) => !mine(x) && !owns(x));
+        if (foreign) { err = `call site ${at}: ชนิด ${foreign.type} ไม่ได้ประกาศ ${fn.name} เอง (embedding/interface) — พิสูจน์ไม่ได้ว่าเรียก method ไหน`; break; }
+        if (!t.types.some(mine)) continue;
         range = t.range;
       } else {
         const head = s.recv ?? fn.name;
