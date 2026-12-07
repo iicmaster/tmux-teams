@@ -9,9 +9,13 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
+  DEFAULT_TEMPLATE_VERSION,
+  PLUGIN_ROOT,
+  ROSTER_PATH,
   generateDefaultWorkflow,
   generateSubagents,
   inspectManagedFile,
+  loadBmadRoster,
 } from '../plugins/tmux-teams/skills/tmux-teams-setup/scripts/subagent-generator.mjs'
 import { main as setupMain } from '../plugins/tmux-teams/skills/tmux-teams-setup/scripts/tmux-teams-setup.mjs'
 import { validateAgentWorkflow } from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-workflow.mjs'
@@ -55,24 +59,32 @@ test('generates valid files for all 5 harnesses with YAML line-1 ---, OpenCode b
     // Claude: line 1 MUST be --- and marker AFTER closing ---
     const claudeAnalyst = readFileSync(join(repo, '.claude', 'agents', 'bmad-analyst.md'), 'utf8')
     assert.ok(claudeAnalyst.startsWith('---\n'), 'Claude YAML frontmatter must start on line 1')
-    assert.match(claudeAnalyst, /---\n<!-- managed-by: tmux-teams-setup; template_version: 1; body_sha256: [a-f0-9]{64} -->/)
+    assert.match(claudeAnalyst, new RegExp(`---\\n<!-- managed-by: tmux-teams-setup; template_version: ${DEFAULT_TEMPLATE_VERSION}; body_sha256: [a-f0-9]{64} -->`))
+    assert.match(claudeAnalyst, /## Persona/)
+    assert.match(claudeAnalyst, /## Tools \(Skills & Scripts\)/)
+    assert.match(claudeAnalyst, /### Skills/)
+    assert.match(claudeAnalyst, /### Scripts/)
 
     // ZCode: line 1 --- and YAML list tools
     const zcodeDev = readFileSync(join(repo, '.zcode', 'agents', 'bmad-dev.md'), 'utf8')
     assert.ok(zcodeDev.startsWith('---\n'))
     assert.match(zcodeDev, /tools:\n  - Skill\n  - Read\n  - Write/)
+    assert.match(zcodeDev, /### Scripts[\s\S]*task-run/)
 
     // OpenCode: tools as boolean map (read-only vs write)
     const ocAnalyst = readFileSync(join(repo, '.opencode', 'agents', 'bmad-analyst.md'), 'utf8')
     assert.ok(ocAnalyst.startsWith('---\n'))
     assert.match(ocAnalyst, /tools:\n  write: false\n  edit: false\n  bash: true/)
+    assert.match(ocAnalyst, /### Scripts[\s\S]*agent-loop-runner/)
     const ocDev = readFileSync(join(repo, '.opencode', 'agents', 'bmad-dev.md'), 'utf8')
     assert.match(ocDev, /tools:\n  write: true\n  edit: true\n  bash: true/)
 
-    // Codex: TOML marker + required name + sandbox_mode + literal multiline string
+    // Codex: TOML marker + required name + sandbox_mode + literal multiline string with tools
     const codexAnalyst = readFileSync(join(repo, '.codex', 'agents', 'bmad-analyst.toml'), 'utf8')
     assert.match(codexAnalyst, /name = "bmad-analyst"/)
     assert.match(codexAnalyst, /sandbox_mode = "read-only"/)
+    assert.match(codexAnalyst, /## Tools \(Skills & Scripts\)/)
+    assert.match(codexAnalyst, /### Scripts/)
 
     const codexDev = readFileSync(join(repo, '.codex', 'agents', 'bmad-dev.toml'), 'utf8')
     assert.ok(codexDev.startsWith('# managed-by: tmux-teams-setup;'))
@@ -87,6 +99,7 @@ test('generates valid files for all 5 harnesses with YAML line-1 ---, OpenCode b
     const agyDev = readFileSync(join(repo, '.agents', 'skills', 'bmad-agent-dev', 'SKILL.md'), 'utf8')
     assert.ok(agyDev.startsWith('---\nname: bmad-agent-dev\n'))
     assert.match(agyDev, /Skill-Based Persona/)
+    assert.match(agyDev, /## Tools \(Skills & Scripts\)/)
 
     // Global scope writes AGY to ~/.agents/skills/ (not ~/.gemini/config/skills/)
     const globalRes = generateSubagents({
@@ -255,5 +268,69 @@ test('contract: refuses dangling symlink targets, auto-detects package.json test
     const wfRes = generateDefaultWorkflow({ projectRoot: repo, dryRun: true })
     assert.equal(wfRes.ok, true)
     assert.deepEqual(wfRes.workflow.workflows['party-auto'].nodes.verify.command, ['npm', 'test'])
+  })
+})
+
+test('bmad-roster.json declares skills and existing relative script paths for all 10 agents', () => {
+  const agents = loadBmadRoster(ROSTER_PATH)
+  assert.equal(agents.length, 10)
+  for (const agent of agents) {
+    assert.ok(Array.isArray(agent.skills) && agent.skills.length > 0, `${agent.id} missing skills`)
+    assert.ok(Array.isArray(agent.scripts) && agent.scripts.length > 0, `${agent.id} missing scripts`)
+    for (const sc of agent.scripts) {
+      assert.ok(sc.id && sc.path && sc.purpose, `${agent.id} malformed script entry`)
+      assert.equal(sc.path.startsWith('/'), false, `${agent.id} script path must be relative: ${sc.path}`)
+      assert.equal(existsSync(join(PLUGIN_ROOT, sc.path)), true, `${agent.id} missing target script: ${sc.path}`)
+    }
+  }
+})
+
+test('tmux-teams-setup auto-launches dashboard on apply and honors --no-open / --no-dashboard', () => {
+  withTempDir('subgen-dash-hook-', (root) => {
+    const repo = join(root, 'proj')
+    mkdirSync(repo, { recursive: true })
+    const calls = []
+    const stubLaunch = (proj, { open }) => {
+      calls.push({ proj, open })
+      return { ok: true, mode: 'live', url: 'http://127.0.0.1:43210/', opened: open }
+    }
+
+    // dry-run never launches dashboard
+    const dryLogs = []
+    assert.equal(setupMain(['bootstrap', '--project-root', repo, '--harness', 'claude', '--json'], {
+      out: (l) => dryLogs.push(l),
+      err: () => {},
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+      launchDashboard: stubLaunch,
+    }), 0)
+    assert.equal(calls.length, 0)
+
+    // --yes launches and opens by default
+    const yesLogs = []
+    assert.equal(setupMain(['bootstrap', '--yes', '--project-root', repo, '--harness', 'claude', '--json'], {
+      out: (l) => yesLogs.push(l),
+      err: () => {},
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+      launchDashboard: stubLaunch,
+    }), 0)
+    assert.deepEqual(calls, [{ proj: repo, open: true }])
+    assert.equal(JSON.parse(yesLogs.join('\n')).dashboard.opened, true)
+
+    // --yes --no-open launches without opening browser
+    assert.equal(setupMain(['setup-workflow', '--yes', '--no-open', '--project-root', repo, '--json'], {
+      out: () => {},
+      err: () => {},
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+      launchDashboard: stubLaunch,
+    }), 0)
+    assert.deepEqual(calls[1], { proj: repo, open: false })
+
+    // --yes --no-dashboard skips dashboard altogether
+    assert.equal(setupMain(['setup-agents', '--yes', '--no-dashboard', '--project-root', repo, '--harness', 'claude', '--json'], {
+      out: () => {},
+      err: () => {},
+      launchDashboard: stubLaunch,
+    }), 0)
+    assert.equal(calls.length, 2)
   })
 })

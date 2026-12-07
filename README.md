@@ -28,12 +28,18 @@ Send this repository link to your AI coding agent (`Claude Code`, `ZCode`, `Code
      ```
    - **ZCode / Codex / OpenCode / AGY:** clone `iicmaster/tmux-teams` (or install via `npx skills@latest add iicmaster/tmux-teams`) and set `<plugin-root>` to `<repo-or-cache>/plugins/tmux-teams`.
 
-2. **Bootstrap BMAD subagents + default `party-auto` workflow (`.tmux-teams/workflow.json`):**
-   Generated subagent files serve interactive harness sessions; automated `task-run.mjs` loops inject BMAD personas directly into ACP hops. Commit generated project-local subagent files (or keep them clean before `--auto-merge`).
+2. **Bootstrap BMAD subagents + default `party-auto` workflow (`.tmux-teams/workflow.json`) + Live Dashboard:**
+   Generated subagent files combine **Persona + Tools (`skills` & `scripts`)** for interactive harness sessions, while automated `task-run.mjs` loops inject BMAD persona instructions, skills, and scripts directly into ACP hops. Applying `--yes` automatically launches and opens the project **Live Dashboard** (showing live task runs, workflow counts, and subagent inventory; pass `--no-open` or `--no-dashboard` to skip). Commit generated project-local subagent files (or keep them clean before `--auto-merge`).
 
    ```bash
    node <plugin-root>/skills/tmux-teams-setup/scripts/tmux-teams-setup.mjs bootstrap --project-root <repo>
    node <plugin-root>/skills/tmux-teams-setup/scripts/tmux-teams-setup.mjs bootstrap --yes --project-root <repo>
+   ```
+
+   Manage the dashboard manually anytime:
+   ```bash
+   node <plugin-root>/skills/tmux-teams/scripts/dashboard.mjs open <repo>
+   node <plugin-root>/skills/tmux-teams/scripts/dashboard.mjs stop <repo>
    ```
 
    If `bootstrap` reports `needsConfig: true`, run `tmux-teams:lane-setup` (or pass `--review-gate-mode opencode-free`).

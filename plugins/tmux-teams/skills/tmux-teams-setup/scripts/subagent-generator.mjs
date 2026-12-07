@@ -27,6 +27,7 @@ export const ROSTER_PATH = join(PLUGIN_ROOT, 'templates', 'agents', 'bmad-roster
 export const SUPPORTED_HARNESSES = Object.freeze(['claude', 'zcode', 'codex', 'opencode', 'agy'])
 export const VALID_ROSTERS = new Set(['core', 'full'])
 export const VALID_SCOPES = new Set(['project', 'global'])
+export const DEFAULT_TEMPLATE_VERSION = 2
 
 const MD_MARKER_RE = /^<!-- managed-by: tmux-teams-setup; template_version: ([^;]+); body_sha256: ([a-f0-9]{64}) -->$/m
 const TOML_MARKER_RE = /^# managed-by: tmux-teams-setup; template_version: ([^;]+); body_sha256: ([a-f0-9]{64})$/m
@@ -135,7 +136,37 @@ export function harnessTargetPath(agent, harness, { projectRoot, scope = 'projec
   throw new Error(`unsupported harness ${JSON.stringify(harness)}`)
 }
 
-export function renderAgentForHarness(agent, harness, { templateVersion = 1 } = {}) {
+export function renderPersonaAndToolsSection(agent, { advisory = '', titleSuffix = '' } = {}) {
+  const skills = Array.isArray(agent.skills) ? agent.skills : []
+  const scripts = Array.isArray(agent.scripts) ? agent.scripts : []
+  const lines = [
+    `# ${agent.title} (${agent.name})${titleSuffix}`,
+    '',
+  ]
+  if (advisory) {
+    lines.push(advisory, '')
+  }
+  lines.push(
+    '## Persona',
+    `- Role: \`${agent.id}\` (${agent.name})`,
+    `- Capability: \`${agent.capability ?? 'read-only'}\``,
+    '',
+    agent.instructions,
+    '',
+    '## Tools (Skills & Scripts)',
+    '### Skills',
+    ...(skills.length > 0 ? skills.map((s) => `- \`${s}\``) : ['- (none)']),
+    '',
+    '### Scripts',
+    ...(scripts.length > 0
+      ? scripts.map((sc) => `- \`${sc.id}\` (\`${sc.path}\`) — ${sc.purpose}`)
+      : ['- (none)']),
+    '',
+  )
+  return lines.join('\n')
+}
+
+export function renderAgentForHarness(agent, harness, { templateVersion = DEFAULT_TEMPLATE_VERSION } = {}) {
   const isWrite = agent.capability === 'write'
   if (harness === 'claude') {
     const tools = isWrite
@@ -153,8 +184,8 @@ export function renderAgentForHarness(agent, harness, { templateVersion = 1 } = 
     ].join('\n')
     const advisory = isWrite
       ? ''
-      : '\n> Advisory read-only: Bash is retained for read-only inspection; automated workflow loops enforce tree-mutation guards.\n'
-    const body = `# ${agent.title} (${agent.name})\n${advisory}\n${agent.instructions}\n`
+      : '> Advisory read-only: Bash is retained for read-only inspection; automated workflow loops enforce tree-mutation guards.'
+    const body = renderPersonaAndToolsSection(agent, { advisory })
     const unmarkered = `${frontmatter}\n\n${body}`
     const bodyHash = sha256Lf(unmarkered)
     const marker = `<!-- managed-by: tmux-teams-setup; template_version: ${templateVersion}; body_sha256: ${bodyHash} -->`
@@ -181,8 +212,8 @@ export function renderAgentForHarness(agent, harness, { templateVersion = 1 } = 
     ].join('\n')
     const advisory = isWrite
       ? ''
-      : '\n> Advisory read-only: Bash is retained for read-only inspection; automated workflow loops enforce tree-mutation guards.\n'
-    const body = `# ${agent.title} (${agent.name})\n${advisory}\n${agent.instructions}\n`
+      : '> Advisory read-only: Bash is retained for read-only inspection; automated workflow loops enforce tree-mutation guards.'
+    const body = renderPersonaAndToolsSection(agent, { advisory })
     const unmarkered = `${frontmatter}\n\n${body}`
     const bodyHash = sha256Lf(unmarkered)
     const marker = `<!-- managed-by: tmux-teams-setup; template_version: ${templateVersion}; body_sha256: ${bodyHash} -->`
@@ -206,8 +237,8 @@ export function renderAgentForHarness(agent, harness, { templateVersion = 1 } = 
     ].join('\n')
     const advisory = isWrite
       ? ''
-      : '\n> Advisory read-only: `write`/`edit` are disabled and `bash` is retained for read-only inspection; automated workflow loops enforce tree-mutation guards.\n'
-    const body = `# ${agent.title} (${agent.name})\n${advisory}\n${agent.instructions}\n`
+      : '> Advisory read-only: `write`/`edit` are disabled and `bash` is retained for read-only inspection; automated workflow loops enforce tree-mutation guards.'
+    const body = renderPersonaAndToolsSection(agent, { advisory })
     const unmarkered = `${frontmatter}\n\n${body}`
     const bodyHash = sha256Lf(unmarkered)
     const marker = `<!-- managed-by: tmux-teams-setup; template_version: ${templateVersion}; body_sha256: ${bodyHash} -->`
@@ -219,11 +250,12 @@ export function renderAgentForHarness(agent, harness, { templateVersion = 1 } = 
   }
 
   if (harness === 'codex') {
+    const body = renderPersonaAndToolsSection(agent).trimEnd()
     const fields = [
       `name = ${tomlBasicString(agent.id)}`,
       `description = ${tomlBasicString(agent.description)}`,
       ...(isWrite ? [] : ['sandbox_mode = "read-only"']),
-      `developer_instructions = ${tomlMultilineString(`# ${agent.title} (${agent.name})\n\n${agent.instructions}`)}`,
+      `developer_instructions = ${tomlMultilineString(body)}`,
       '',
     ]
     const bodyLines = fields.join('\n')
@@ -243,14 +275,8 @@ export function renderAgentForHarness(agent, harness, { templateVersion = 1 } = 
       `description: ${yamlScalar(`${agent.description} (Antigravity skill-based persona)`)}`,
       '---',
     ].join('\n')
-    const body = [
-      `# ${agent.title} (${agent.name}) — Skill-Based Persona`,
-      '',
-      '> Note: Antigravity loads personas via skills (`.agents/skills/*/SKILL.md`) rather than isolated `.agents/agents/*.md` files.',
-      '',
-      agent.instructions,
-      '',
-    ].join('\n')
+    const advisory = '> Note: Antigravity loads personas via skills (`.agents/skills/*/SKILL.md`) rather than isolated `.agents/agents/*.md` files.'
+    const body = renderPersonaAndToolsSection(agent, { advisory, titleSuffix: ' — Skill-Based Persona' })
     const unmarkered = `${frontmatter}\n\n${body}`
     const bodyHash = sha256Lf(unmarkered)
     const marker = `<!-- managed-by: tmux-teams-setup; template_version: ${templateVersion}; body_sha256: ${bodyHash} -->`
@@ -320,7 +346,7 @@ export function generateSubagents({
   dryRun = true,
   force = false,
   env = process.env,
-  templateVersion = 1,
+  templateVersion = DEFAULT_TEMPLATE_VERSION,
   rosterPath = ROSTER_PATH,
   hasCommand = commandExists,
 } = {}) {

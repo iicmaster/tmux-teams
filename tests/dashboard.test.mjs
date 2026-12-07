@@ -1,0 +1,192 @@
+// dashboard.test.mjs — tests for live dashboard state collection, HTML rendering,
+// HTTP server endpoints, and detached server lifecycle.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import {
+  DASHBOARD_HTML_FILE,
+  DASHBOARD_STATE_FILE,
+  collectDashboardState,
+  ensureDashboard,
+  renderDashboardHtml,
+  startDashboardServer,
+  stopDashboard,
+  writeDashboardSnapshot,
+} from '../plugins/tmux-teams/skills/tmux-teams/scripts/dashboard.mjs'
+import { runAgentWorkflow } from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-loop-runner.mjs'
+import { generateDefaultWorkflow, generateSubagents } from '../plugins/tmux-teams/skills/tmux-teams-setup/scripts/subagent-generator.mjs'
+
+async function withTempProject(prefix, fn) {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  try {
+    return await fn(dir)
+  } finally {
+    stopDashboard(dir)
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('collectDashboardState counts workflows, unique subagents, files across harnesses, and live runs', async () => {
+  await withTempProject('dash-state-', async (repo) => {
+    generateSubagents({
+      projectRoot: repo,
+      scope: 'project',
+      roster: 'core',
+      harnesses: ['claude', 'codex', 'opencode'],
+      dryRun: false,
+    })
+    generateDefaultWorkflow({
+      projectRoot: repo,
+      dryRun: false,
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+    })
+
+    // Seed one unrelated AGY skill that must NOT be counted as a persona subagent
+    const nonPersonaSkill = join(repo, '.agents', 'skills', 'custom-helper')
+    mkdirSync(nonPersonaSkill, { recursive: true })
+    writeFileSync(join(nonPersonaSkill, 'SKILL.md'), '---\nname: custom-helper\n---\nhelper\n', 'utf8')
+
+    // Run quick-fix with deterministic mock executors so ledger contains 1 completed run
+    const runRes = await runAgentWorkflow(repo, {
+      tokenId: 'tok_dash_e2e',
+      workflowId: 'quick-fix',
+      prompt: 'Add hello()',
+      executors: {
+        execAgent: ({ nodeId, agentSpec }) => ({
+          ok: true,
+          outbox_text: `done ${nodeId}\nAGENT_VERDICT: done\n`,
+          verdict: 'done',
+          receipt_identity: `${agentSpec.model} (matched)`,
+        }),
+        execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
+        execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+      },
+    })
+    assert.equal(runRes.status, 'completed')
+
+    const state = collectDashboardState(repo)
+    assert.equal(state.schema, 'tmux-teams.dashboard')
+    assert.equal(state.mode, 'agent')
+    assert.equal(state.counts.workflows, 2)
+    assert.equal(state.counts.unique_subagents, 7)
+    assert.equal(state.counts.subagent_files, 21)
+    assert.deepEqual(state.counts.harnesses, ['claude', 'codex', 'opencode'])
+    assert.equal(state.counts.runs_total, 1)
+    assert.equal(state.counts.runs_completed, 1)
+    assert.equal(state.runs[0].token_id, 'tok_dash_e2e')
+    assert.equal(state.runs[0].latest_receipt, 'claude-opus-5-5 (matched)')
+
+    const devAgent = state.subagents.find((s) => s.id === 'bmad-dev')
+    assert.ok(devAgent)
+    assert.ok(devAgent.skills.includes('bmad-agent-dev'))
+    assert.ok(devAgent.scripts.some((sc) => sc.id === 'task-run'))
+  })
+})
+
+test('renderDashboardHtml and startDashboardServer serve live state and escape XSS payloads', async () => {
+  await withTempProject('dash-srv-', async (repo) => {
+    generateSubagents({
+      projectRoot: repo,
+      scope: 'project',
+      roster: 'core',
+      harnesses: ['claude'],
+      dryRun: false,
+    })
+    generateDefaultWorkflow({
+      projectRoot: repo,
+      dryRun: false,
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+    })
+
+    // HTML injection check in serialized state
+    const state = collectDashboardState(repo)
+    state.project_id = '</script><script>alert(1)</script>'
+    const html = renderDashboardHtml(state)
+    assert.doesNotMatch(html, /<\/script><script>alert\(1\)/)
+    assert.match(html, /tmux-teams Live Dashboard/)
+    assert.match(html, /bmad-dev/)
+
+    const { htmlPath } = writeDashboardSnapshot(repo)
+    assert.equal(existsSync(htmlPath), true)
+    assert.equal(htmlPath, join(repo, '.tmux-teams', DASHBOARD_HTML_FILE))
+
+    const srv = await startDashboardServer(repo)
+    try {
+      const healthRes = await fetch(`${srv.url}health`)
+      assert.equal(healthRes.status, 200)
+      const health = await healthRes.json()
+      assert.equal(health.ok, true)
+
+      const apiRes = await fetch(`${srv.url}api/state`)
+      assert.equal(apiRes.status, 200)
+      const apiJson = await apiRes.json()
+      assert.equal(apiJson.counts.workflows, 2)
+      assert.equal(apiJson.counts.unique_subagents, 7)
+
+      const pageRes = await fetch(srv.url)
+      assert.equal(pageRes.status, 200)
+      const pageBody = await pageRes.text()
+      assert.match(pageBody, /party-auto/)
+    } finally {
+      await srv.close()
+    }
+  })
+})
+
+test('ensureDashboard spawns once, reuses healthy server, respects TMUX_TEAMS_NO_OPEN, and stops cleanly', async () => {
+  await withTempProject('dash-daemon-', async (repo) => {
+    generateDefaultWorkflow({
+      projectRoot: repo,
+      dryRun: false,
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+    })
+
+    const openedUrls = []
+    const testEnv = {
+      ...process.env,
+      TMUX_TEAMS_ALLOW_TEST_DASHBOARD: '1',
+      TMUX_TEAMS_ALLOW_TEST_OPEN: '1',
+    }
+    delete testEnv.CI
+    delete testEnv.TMUX_TEAMS_NO_OPEN
+    delete testEnv.TMUX_TEAMS_NO_DASHBOARD
+
+    const first = await ensureDashboard(repo, {
+      open: true,
+      env: testEnv,
+      opener: (url) => { openedUrls.push(url); return true },
+    })
+    assert.equal(first.ok, true)
+    assert.equal(first.mode, 'live')
+    assert.equal(first.opened, true)
+    assert.equal(first.reused, false)
+    assert.ok(first.url?.startsWith('http://127.0.0.1:'))
+    assert.equal(openedUrls.length, 1)
+    assert.equal(existsSync(join(repo, '.tmux-teams', DASHBOARD_STATE_FILE)), true)
+
+    // Verify HTTP response from spawned background server
+    const liveRes = await fetch(`${first.url}api/state`)
+    assert.equal(liveRes.status, 200)
+    const liveData = await liveRes.json()
+    assert.equal(liveData.counts.workflows, 2)
+
+    // Second ensure with open=false reuses existing PID without launching another server
+    const second = await ensureDashboard(repo, {
+      open: false,
+      env: testEnv,
+      opener: (url) => { openedUrls.push(url); return true },
+    })
+    assert.equal(second.reused, true)
+    assert.equal(second.pid, first.pid)
+    assert.equal(second.opened, false)
+    assert.equal(openedUrls.length, 1)
+
+    const stopped = stopDashboard(repo)
+    assert.equal(stopped.ok, true)
+    assert.equal(stopped.stopped, true)
+    assert.equal(existsSync(join(repo, '.tmux-teams', DASHBOARD_STATE_FILE)), false)
+  })
+})

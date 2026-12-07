@@ -748,6 +748,12 @@ function loadRolePersona(roleId) {
 function buildBrief({ tokenId, workflowId, hopIndex, nodeId, node, agentSpec, specPath, specHash, artifacts, prompt }) {
   const recent = artifacts.slice(-6)
   const persona = loadRolePersona(agentSpec?.role)
+  const personaSkills = Array.isArray(persona?.skills) && persona.skills.length > 0
+    ? persona.skills.map((s) => `\`${s}\``).join(', ')
+    : null
+  const personaScripts = Array.isArray(persona?.scripts) && persona.scripts.length > 0
+    ? persona.scripts.map((sc) => `- \`${sc.id}\` (\`${sc.path}\`) — ${sc.purpose}`).join('\n')
+    : null
   return [
     `# Agent Task Hop`,
     `- token_id: ${tokenId}`,
@@ -759,7 +765,13 @@ function buildBrief({ tokenId, workflowId, hopIndex, nodeId, node, agentSpec, sp
     `- expected_outcomes: ${node.outcomes.join(', ')}`,
     `- spec_path: ${specPath ?? 'none'}`,
     `- spec_hash: ${specHash ?? 'none'}`,
-    persona ? `\n## Role Instructions\n${persona.instructions}` : '',
+    persona ? [
+      '',
+      '## Role Instructions & Tools',
+      persona.instructions,
+      personaSkills ? `- Skills: ${personaSkills}` : '',
+      personaScripts ? `- Scripts:\n${personaScripts}` : '',
+    ].filter(Boolean).join('\n') : '',
     prompt ? `\n## Operator Request\n${prompt}` : '',
     `\n## Context Handoff Manifest (Recent Hops)`,
     recent.length === 0
