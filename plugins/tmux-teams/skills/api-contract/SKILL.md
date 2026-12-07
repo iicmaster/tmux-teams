@@ -1,0 +1,138 @@
+---
+name: api-contract
+description: สร้าง/ปรับ contract MD ของหนึ่ง endpoint, สกัด zone 1 จาก source (Laravel / CodeIgniter 3 auto-detect หรือ config), ร่าง zone 2, เตรียม approval payload (ผ่าน scripts/payload.mjs เท่านั้น) และตรวจ approval ผ่าน GitHub PR review — Use when / ใช้เมื่อ ต้องการสกัด endpoint contracts, ร่าง Zone 2, ยืนยัน citation จาก source หรือสร้าง GitHub PR approval payload
+---
+
+# api-contract — contract หนึ่ง endpoint
+
+Skill นี้ดูแล **MD ของหนึ่ง endpoint** (`api-contract`); การสำรวจทั้ง repo / stub ทั้งชุด / render เป็นเว็บเป็นหน้าที่ของ `api-wiki` ซึ่งเรียกเครื่องมือชุดเดียวกันผ่าน `skills/api-contract/lib/contract-schema.mjs` และ bundled sibling ของปลั๊กอิน
+
+กติกานามธรรม:
+
+- **Node.js stdlib ล้วน** ไม่มี npm dependency ในตัวสคริปต์ ไม่แตะ vendor ของแอป ไม่แก้โค้ดของระบบเดิม
+- **MD คือ source of truth**; zone 1 (frontmatter YAML) เครื่อง regenerate แบบ atomic ได้เท่านั้น (รักษา body bytes ทุก byte); Certification และ Evidence เป็นซองของมนุษย์ — เครื่องห้ามแต่ง
+- **approval = GitHub PR review (APPROVE) + structured payload block**; payload ต้องสร้างด้วย `scripts/payload.mjs` เท่านั้น — **ห้าม agent แต่ง payload เอง**; identity ใช้ `node_id` ถาวรจาก GitHub API (`repository` + account) ไม่ใช่ login ปัจจุบันของเครื่อง
+- ตรวจ approval ใหม่จาก GitHub API ก่อนรายงาน certified/pass เสมอ; edited/dismissed/commit-mismatch/unauthorized = `INVALID_APPROVAL`; ตรวจไม่ได้ = `APPROVAL_UNVERIFIED`; ไม่รับจาก cache
+- ผู้เคยเซ็น zone 2 ห้ามเซ็น zone 3 ของ endpoint เดียวกัน (เทียบ `node_id` กับประวัติ); ทีม signer คนเดียว → zone 3 ว่าง
+- ช่องไม่ทราบต้องเขียน `unresolved — เหตุผล` หรือ `not_applicable — เหตุผล`; ห้ามเดา METHOD/path/ปลายทาง external
+
+## Bootstrap โปรเจกต์ใหม่จากศูนย์
+
+สร้างไฟล์ตั้งต้น 2 ไฟล์ใน repo เป้าหมายก่อนรัน `api-wiki validate`:
+
+1. `docs/api/contract-policy.yml`:
+
+```yaml
+repository:
+  provider: github
+  full_name: org/repo
+  node_id: R_example
+signers:
+  zone2:
+    - U_exampleZone2Signer
+  zone3: []
+  same_operator_node_ids: []
+```
+
+2. `docs/api/endpoint-map.yml`:
+
+```yaml
+entries: []
+unresolved_candidates: []
+```
+
+3. (ตัวเลือก) `docs/api/api-contract.config.json` เมื่อโครงสร้างไม่ตรง auto-detect ของ `lib/repo-config.mjs` (Laravel และ CodeIgniter 3 ทั้งที่ root `.` หรือโฟลเดอร์ย่อยระดับแรก รวมถึง AngularJS SPA callers ใน `frontend/app`, `admin/app`):
+
+```json
+{
+  "extractor_version": "api-contract-extract-v1",
+  "apps": [
+    { "app_id": "api", "stack": "laravel", "root": "api" },
+    { "app_id": "service", "stack": "ci3", "root": "service" }
+  ],
+  "spa_roots": [
+    { "spa": "frontend", "dir": "frontend/app" }
+  ]
+}
+```
+
+## Entry points
+
+```bash
+# inventory ทั้ง repo → JSON รูปตายตัว (interface ร่วมกับ api-wiki)
+node <plugin-root>/skills/api-contract/scripts/extract.mjs <repo-root> [--out <file>] [--pretty]
+
+# สร้าง/refresh contract หนึ่ง endpoint (ไฟล์มี → refresh zone 1; ไม่มี → stub ใหม่)
+node <plugin-root>/skills/api-contract/scripts/init.mjs <repo-root> \
+  --app api --endpoint "POST /v1/orders" \
+  [--contracts-dir docs/api/contracts] [--short-name "สร้างคำสั่งซื้อ"]
+node <plugin-root>/skills/api-contract/scripts/init.mjs <repo-root> --all   # ทุก endpoint
+
+# สร้าง approval payload ให้มนุษย์โพสต์ใน GitHub PR review
+node <plugin-root>/skills/api-contract/scripts/payload.mjs \
+  --contract docs/api/contracts/<app>/<method>--<id>.md --repo <repo-root> --zone 2 \
+  [--policy docs/api/contract-policy.yml] [--repository-node-id R_...] [--evidence-id <id>]
+
+# ตรวจ citation file:line และ token กับ source จริงใน repo
+node <plugin-root>/skills/api-contract/scripts/verify-claim.mjs --repo <repo-root> [--report] [--enforce-hard] [--json <out>]
+```
+
+## โครงสร้างไฟล์
+
+~~~text
+lib/repo-config.mjs       zero-config auto-detect (Laravel/CI3/SPA) + โหลด docs/api/api-contract.config.json + path/app_id guards
+lib/endpoint-id.mjs       endpoint_id = SHA-256 canonical [app_id,domain,endpoint]; <method-lower>--<hash>.md
+lib/canonical.mjs         canonical JSON + digest 6 ชนิด (source/test/bruno/meaning/evidence + policy_digest) + drift
+lib/contract-schema.mjs   frontmatter 16 keys + 18 body headings + splitZones + claim-ref สี่ ELI + Certification/Evidence parser + mini-YAML
+lib/md-io.mjs             atomic zone-1 regenerate (temp+rename, hash ก่อนแทนที่, parse fail คงไฟล์เดิม)
+lib/extract-laravel.mjs   Laravel: routes+providers/bootstrap/app.php+kernel+middleware+HEAD synthesis+composer projections+test binding
+lib/extract-ci3.mjs       CodeIgniter 3 convention routing: visibility-aware + default/remap/index-elision + load deps
+lib/spa-callers.mjs       AngularJS SPA call sites (factory + Upload.upload/$http) + internal/external แยกด้วย path เทียบ inventory
+lib/approval-github.mjs   verifier: authenticity/freshness/commit_id/separation of duties ผ่าน gh api (node_id ถาวร)
+scripts/extract.mjs       inventory JSON รูปตายตัว (fail closed เมื่อพบ stack ที่ไม่รู้จัก)
+scripts/init.mjs          สร้าง/refresh contract (ใช้ STACK_EXTRACTORS เดียวกับ scripts/extract.mjs)
+scripts/payload.mjs       canonical approval payload (deterministic)
+scripts/verify-claim.mjs  ตรวจ file:line citations และ identifier claims เทียบ source จริง (รองรับทั้งไทย/อังกฤษ)
+~~~
+
+## Exported functions ที่ api-wiki เรียกใช้
+
+- `lib/repo-config.mjs`: `DEFAULT_EXTRACTOR_VERSION`, `loadRepoConfig(repoRoot)`, `detectApps(repoRoot)`, `detectSpaRoots(repoRoot)`, `joinRepoRel(rootRel, subRel)`
+- `lib/endpoint-id.mjs`: `METHODS`, `formatEndpoint(method, path)`, `parseEndpoint(str)`, `endpointId({app_id,domain,method,path})`, `contractFilename({method,endpoint_id})`, `contractRelPath({app_id,method,endpoint_id})`
+- `lib/canonical.mjs`: `canonicalJson(v)`, `digestOf(v)`, `meaningDigest(zone2Text)`, `policyDigest(policyObj)`, `sourceDigest(manifest)`, `testDigest(manifest)`, `evidenceDigest(record)`, `zone2Drift(signed, current)`, `evidenceDrift(signed, current)`, `sha256Hex(s)`
+- `lib/contract-schema.mjs`: `FRONTMATTER_KEYS`, `BODY_HEADINGS` (18), `ZONE2_HEADINGS` (16), `parseContract(text)`, `validateContract(text)`, `validateFrontmatter(fm)`, `validateClaimRefs(split)`, `parseCertification(section)`, `parseEvidence(section)`, `buildStubBody(endpoint)`, `renderZone1(fm)`, `parseYaml(text)`, `parseDbAccessBlock(sectionText)`, `validateDbAccess(split)`, `validateDbResolution(access, id)`, `DB_RESOLUTIONS`, `DB_RESOLUTION_MEANING`, `DB_RESOLUTIONS_WITH_TABLE`, `DB_RESOLUTIONS_REQUIRING_EVIDENCE`, `SOURCE_ANCHOR_KEYS`
+- `lib/md-io.mjs`: `readContract(path)`, `regenerateZone1({path, frontmatter})`, `writeNewContract({path, frontmatter, body})`
+- `lib/approval-github.mjs`: `verifyZoneApproval({zone, expected, currentDigests, approvalRef, policy, zone2History, fetchReview})`, `payloadDigest(payload)`, `githubFetchReview({owner,repo,pr_id,review_id})`, `fetchRepositoryNodeId({owner,repo})`
+- `scripts/extract.mjs`: `STACK_EXTRACTORS`, `extractApp(repoRoot, appCfg)`, `extractAll(repoRoot)` → `{extractor_version, apps[], spa_callers[], observed_external[]}`
+- `scripts/init.mjs`: `initEndpoint(repoRoot, appId, endpoint, {contractsDir, shortName, domain})`, `findRoute(repoRoot, appId, endpoint, domain)`, `buildFrontmatter(repoRoot, app, route, opts)`
+
+## MD schema v1 (สรุป — strict single profile)
+
+v1 ใช้ schema มาตรฐานชุดเดียวครบ 18 หัวข้อ:
+
+frontmatter keys (16): `schema_version, app_id, endpoint, domain, route{name,declarations,handler{kind,symbol,file,line},implicit_from}, middleware{global,declared,expanded,priority}, files, tests, test_files, test_binding, bruno, source_digest, test_digest, bruno_digest, extractor_version, extraction{state,reasons,runtime_check}`
+
+body headings (18 ตามลำดับ): `ELI5, ELI10, ELI15, Expert, Request and Response, Sequence, DB Access, Flow, Internal and External, Reads and Writes, Preconditions and Postconditions, Rules, Permissions and Side Effects, Logging, Failure Cases, Test Cases, Certification, Evidence`
+
+- `DB Access` — YAML block (`scope`/`state`/`reason`/`sources` + `accesses`) — ใช้ได้กับ SQL/table access หรือบันทึก `not_applicable — เหตุผล` / `unresolved — เหตุผล` เมื่อใช้ cache/queue/external API:
+  - `literal` = อ้างอิงชื่อตรง ๆ (ต้องมี `table` + `claim` + `sources`)
+  - `inferred` = อนุมานจากหลักฐาน (ต้องมี `table` + `expression` + `reason`)
+  - `unresolved` = ยังระบุชื่อไม่ได้ (`table: null` + `expression` + `reason`)
+- `Flow` — mermaid flowchart ของ control flow (เมื่อใช้ `api-wiki --strict-diagrams` ทุกบรรทัดลูกศรต้องมี `%% @trace` และห้ามมี external URL)
+- zone 1 = YAML; zone 2 = H1..Test Cases (`Certification` = ซองใบรับรอง zone 2); zone 3 = `Evidence`
+- ELI5/10/15 ทุก claim ต้องอ้าง `CLM-*` ที่ประกาศใน Expert
+- `handler.kind` enum: `controller | closure | convention`
+- `METHOD` enum รวม `ANY`; `HEAD` ของ Laravel ใช้ `implicit_from` ชี้ `GET`
+
+## เขียน `## Sequence` / `## Flow` — กฎ label ที่ผ่าน ondine และ mermaid-cli
+
+1. label ของ node และ edge label ใน flowchart ห้ามมีวงเล็บ `(` `)` และห้ามหนีด้วย double quotes (`first()` → `first`)
+2. label ห้ามลงท้ายด้วยจุด (`.` หรือ `。`)
+3. ในโหมดเข้มงวด (`--strict-diagrams`) ทุกบรรทัดลูกศรใน flowchart/sequence ต้องมี `%% @trace` (`%% @trace {"id":"S-01","claims":["CLM-2"],"db":[]}`) และห้ามมี external `http(s)://` URL
+4. label ชื่อตารางควรอยู่ในรูป canonical: `"<OPERATION ตัวพิมพ์ใหญ่> <ชื่อตาราง>"` เช่น `SELECT users` · `DELETE tokens` · `UNKNOWN sessions`
+
+## ขอบเขตที่รองรับใน v1
+
+- **Backend extractors:** Laravel (`routes/web.php`, `routes/api.php`, `RouteServiceProvider.php`, `bootstrap/app.php` `apiPrefix`) และ CodeIgniter 3 convention routing (`application/controllers`, visibility-aware) — stack อื่นจะ fail closed
+- **Frontend SPA caller extractor:** AngularJS (`backendAPI`, `laravelAPI`, `$http`, `Upload.upload`) — SPA ที่ใช้ `fetch`/`axios` จะยังสกัดไม่พบใน v1
+- **Runtime:** เมื่อไม่ได้รัน runtime verification จริง คง `runtime_check: not_run` → `INVENTORY_UNRESOLVED`

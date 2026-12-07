@@ -63,9 +63,9 @@ function resolveDocumentedPath(document, documentedPath) {
   }
 
   // A reader treats an explicit path as repo-relative. Skill documents also
-  // use their conventional `scripts/` shorthand, which is relative to that
-  // skill's root rather than the repository root.
-  if (documentedPath.startsWith('scripts/') && skillRoot) {
+  // use their conventional `scripts/` and `lib/` shorthand, which is relative
+  // to that skill's root rather than the repository root.
+  if ((documentedPath.startsWith('scripts/') || documentedPath.startsWith('lib/')) && skillRoot) {
     return join(skillRoot, documentedPath)
   }
   if (documentedPath.startsWith('skills/')) {
