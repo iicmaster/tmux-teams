@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { extractGo, ginJoinPaths, ginPathToTemplate, maskGoComments } from '../../plugins/tmux-teams/skills/api-contract/lib/extract-go.mjs';
 import { extractAll } from '../../plugins/tmux-teams/skills/api-contract/scripts/extract.mjs';
-import { detectApps } from '../../plugins/tmux-teams/skills/api-contract/lib/repo-config.mjs';
+import { detectApps, loadRepoConfig } from '../../plugins/tmux-teams/skills/api-contract/lib/repo-config.mjs';
 
 const MOD_GO = `package bank
 
@@ -175,6 +175,50 @@ test('detectApps: go.mod ในโฟลเดอร์ย่อยระดั�
   mkdirSync(join(root, 'svc'));
   writeFileSync(join(root, 'svc', 'go.mod'), 'module svc\n');
   assert.deepEqual(detectApps(root), [{ app_id: 'svc', stack: 'go', root: 'svc' }]);
+});
+
+test('fail closed: handler ชื่อซ้ำหลาย receiver · group ไม่รั่วข้าม func · group ผูก selector', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'api-contract-go-amb-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'p'));
+  writeFileSync(join(root, 'go.mod'), 'module x\n');
+  writeFileSync(join(root, 'p/routes.go'), `package p
+
+func A(r gin.IRouter) {
+	g := r.Group("/a")
+	g.GET("/one", m.Ctl.Get)
+	m.api = r.Group("/sel")
+	m.api.GET("/two", m.Ctl.Send)
+}
+
+func B(g gin.IRouter) {
+	g.GET("/three", m.Sub.Send)
+}
+`);
+  writeFileSync(join(root, 'p/ctl.go'), `package p
+
+func (c *Ctl) Get(x *gin.Context) {}
+func (r *Repo) Get(id int) {}
+func (c *Ctl) Send(x *gin.Context) {}
+func (s *Sub) Send(x *gin.Context) {}
+`);
+  const r = byEndpoint(extractGo(root, '.', 'api').routes);
+  // Get: 2 ตัว แต่รับ gin.Context ตัวเดียว → resolve ได้
+  assert.deepEqual(r['GET /a/one'].handler, { kind: 'controller', symbol: 'm.Ctl.Get', file: 'p/ctl.go', line: 3 });
+  // Send: 2 ตัวรับ gin.Context ทั้งคู่ → ambiguous ไม่เดา
+  assert.equal(r['GET /sel/two'].state, 'unresolved');
+  assert.equal(r['GET /sel/two'].reasons[0].code, 'handler_ambiguous');
+  assert.deepEqual(r['GET /sel/two'].handler, { kind: 'controller', symbol: 'm.Ctl.Send', file: 'p/routes.go', line: 7 });
+  // g ใน B เป็น parameter — ต้องไม่รับ prefix /a จาก A
+  assert.ok(r['GET /three'], 'group ของ func A ห้ามรั่วมา func B');
+});
+
+test('config: stack "gin" normalize เป็น go', (t) => {
+  const root = makeRepo(t);
+  mkdirSync(join(root, 'docs/api'), { recursive: true });
+  writeFileSync(join(root, 'docs/api/api-contract.config.json'), JSON.stringify({ apps: [{ app_id: 'inv', stack: 'gin', root: '.' }] }));
+  assert.deepEqual(loadRepoConfig(root).apps, [{ app_id: 'inv', stack: 'go', root: '.' }]);
+  assert.equal(extractAll(root).apps[0].routes.length, 12);
 });
 
 test('helpers: gin joinPaths/param template/comment mask', () => {

@@ -4,7 +4,7 @@
 // - catch-all '*name' → '{name}' + reason catch_all_param (template เทียบได้ทีละ segment เท่านั้น)
 // - receiver ที่ไม่ได้มาจาก .Group() ในไฟล์เดียวกัน = root (prefix ว่าง) — ไม่ตามข้ามฟังก์ชัน/ไฟล์
 //   shortcut: ไม่ทำ interprocedural (เช่น RegisterRoutes(g) ที่ caller ส่ง group มา) — อัปเกรดเมื่อมี repo ที่ทำแบบนั้นจริง
-// - Group var ผูกตามลำดับในไฟล์ (ไม่แยก scope ฟังก์ชัน) — ชื่อซ้ำต่างฟังก์ชันใช้ค่าล่าสุดก่อนบรรทัดนั้น
+// - Group var ผูกภายใน top-level func เดียว (ไม่แยก block ซ้อนใน func)
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { joinRepoRel, normalizeRelRoot } from './repo-config.mjs';
@@ -159,8 +159,14 @@ export function parseGoFile(code, relFile) {
   const regs = [];
   const problems = [];
   const scopeOf = (recv) => groups.get(recv) ?? { prefix: '', middleware: [], unresolved: null };
+  // ตัวแปร group ผูกได้แค่ภายใน top-level func เดียว — ข้าม func = ล้าง ไม่ให้ชื่อซ้ำรั่วข้ามฟังก์ชัน
+  const funcStarts = [...masked.matchAll(/^func\b/gm)].map((f) => f.index);
+  let funcIdx = -1;
 
   for (const m of masked.matchAll(CALL_RE)) {
+    let cur = funcIdx;
+    while (cur + 1 < funcStarts.length && funcStarts[cur + 1] <= m.index) cur += 1;
+    if (cur !== funcIdx) { groups.clear(); funcIdx = cur; }
     const recv = m[1] ?? null;
     const viaCall = m[2] === ')';
     const op = m[3];
@@ -184,7 +190,7 @@ export function parseGoFile(code, relFile) {
     if (op === 'Group') {
       // หา 'name :=' หรือ 'name =' ก่อน receiver
       const before = masked.slice(Math.max(0, m.index - 200), m.index);
-      const asg = /([A-Za-z_]\w*)\s*:?=\s*$/.exec(before);
+      const asg = /(?<![\w.])([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*:?=\s*$/.exec(before);
       if (!asg) {
         problems.push({ code: 'group_not_assigned', location: loc, detail: '.Group() ไม่ได้ผูกตัวแปร — route ใต้ group นี้ตามไม่ได้' });
         continue;
@@ -248,14 +254,20 @@ export function parseGoFile(code, relFile) {
   return { regs, problems };
 }
 
-/** หา func X( หรือ func (recv) X( ในไฟล์ของแพ็กเกจเดียวกัน (โฟลเดอร์เดียวกัน) */
+/**
+ * หา func X( หรือ func (recv) X( ในไฟล์ของแพ็กเกจเดียวกัน (โฟลเดอร์เดียวกัน)
+ * หลายตัว (receiver ต่างกันชื่อซ้ำ) → เลือกเฉพาะที่รับ gin.Context · ยังไม่เหลือ 1 = ambiguous ไม่เดา
+ */
 function findFuncInPackage(pkgFiles, name) {
-  const re = new RegExp(`(?:^|\\n)func\\s*(?:\\([^)]*\\)\\s*)?${name}\\s*[(\\[]`);
+  const re = new RegExp(`^func\\s*(?:\\([^)]*\\)\\s*)?${name}\\s*(?:\\[[^\\]]*\\]\\s*)?\\(([^)]*)\\)`, 'gm');
+  const hits = [];
   for (const f of pkgFiles) {
-    const m = re.exec(f.masked);
-    if (m) return { rel: f.rel, line: lineOf(f.masked, m.index + m[0].indexOf('func')) };
+    for (const m of f.masked.matchAll(re)) hits.push({ rel: f.rel, line: lineOf(f.masked, m.index), gin: /gin\.Context/.test(m[1]) });
   }
-  return null;
+  const ginHits = hits.filter((h) => h.gin);
+  const pick = hits.length === 1 ? hits : ginHits;
+  if (pick.length === 1) return { rel: pick[0].rel, line: pick[0].line };
+  return { ambiguous: hits.length };
 }
 
 export function extractGo(repoRoot, rootRel = '.', appId = null) {
@@ -284,11 +296,13 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
         handler = { kind: 'closure', symbol: 'closure', file: f.rel, line: r.declLine };
       } else if (r.handler.kind === 'controller') {
         const fn = r.handler.text.split('.').pop();
-        const hit = findFuncInPackage(byDir.get(f.dir) ?? [], fn);
+        const found = findFuncInPackage(byDir.get(f.dir) ?? [], fn);
+        const hit = found.rel ? found : null;
         handler = hit
           ? { kind: 'controller', symbol: r.handler.text, file: hit.rel, line: hit.line }
           : { kind: 'controller', symbol: r.handler.text, file: f.rel, line: r.declLine };
-        if (!hit) reasons.push({ code: 'handler_method_not_found', location: `${f.rel}:${r.declLine}`, detail: `ไม่พบ func ${fn} ในแพ็กเกจ ${f.dir}` });
+        if (!hit && found.ambiguous > 0) reasons.push({ code: 'handler_ambiguous', location: `${f.rel}:${r.declLine}`, detail: `func ${fn} มี ${found.ambiguous} ตัวในแพ็กเกจ ${f.dir} — แยก receiver ไม่ได้` });
+        else if (!hit) reasons.push({ code: 'handler_method_not_found', location: `${f.rel}:${r.declLine}`, detail: `ไม่พบ func ${fn} ในแพ็กเกจ ${f.dir}` });
       } else {
         handler = { kind: 'closure', symbol: 'unresolved', file: f.rel, line: r.declLine };
         reasons.push({ code: 'handler_not_resolved', location: `${f.rel}:${r.declLine}`, detail: `handler รูปไม่รู้จัก: ${r.handler.text.slice(0, 80)}` });
