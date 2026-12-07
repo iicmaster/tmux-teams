@@ -178,11 +178,17 @@ export function evaluateEvidenceStatus(input) {
     }
     return false;
   };
+  const scopeEnvKey = (r) => JSON.stringify([r?.scope ?? null, r?.environment ?? null]);
   const supersededIds = new Set();
   for (const r of records) {
     if (!r.supersedes || r.supersedes === r.id) continue;
     if (r.approval?.state !== 'valid' || r.artifactVerified === false) continue;
-    if (!byId.has(r.supersedes)) continue;
+    const target = byId.get(r.supersedes);
+    if (!target) continue;
+    if (scopeEnvKey(r) !== scopeEnvKey(target)) continue;
+    const supersederFresh = isCurrent(r) && currentTestBruno(r);
+    const targetFresh = isCurrent(target) && currentTestBruno(target);
+    if (!supersederFresh && (targetFresh || target.verdict === 'fail')) continue;
     if (hasCycleFrom(r)) continue;
     supersededIds.add(r.supersedes);
   }
@@ -242,7 +248,7 @@ export function evaluateEvidenceStatus(input) {
   const required = new Set(input.requiredCaseIds);
   const byScopeEnv = new Map();
   for (const r of scopedPasses) {
-    const scopeKey = JSON.stringify([r.scope ?? null, r.environment ?? null]);
+    const scopeKey = scopeEnvKey(r);
     if (!byScopeEnv.has(scopeKey)) byScopeEnv.set(scopeKey, new Set());
     const covered = byScopeEnv.get(scopeKey);
     for (const c of r.case_ids || []) covered.add(c);

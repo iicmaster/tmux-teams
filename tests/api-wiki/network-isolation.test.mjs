@@ -5,7 +5,7 @@
 //   - ในสภาพแวดล้อมที่ไม่ได้ติดตั้ง ondine จริง จะใช้ synthetic in-process Ondine mock เพื่อทดสอบว่า
 //     resolver และ in-process harness จับการต่อเน็ต/spawn ได้จริง; หากมี pinned ondine ให้กำหนด API_WIKI_TOOLS_DIR
 //     เพื่อรันกับ engine จริง
-//   - ชั้นที่ 1 (หลัก) ตัดทั้ง Node network APIs และ child_process (spawn/execFile/fork) ก่อนโหลด diagrams.mjs
+//   - ชั้นที่ 1 (หลัก) ตัดทั้ง Node network APIs และ child_process (spawn/exec/execFile/fork) ก่อนโหลด diagrams.mjs
 //   - ชั้นที่ 2 (เสริมเฉพาะ macOS) ตัดเน็ตระดับ OS ผ่าน sandbox-exec (Linux CI ไม่มี sandbox-exec จึงรันเฉพาะชั้นที่ 1)
 //
 // หลักฐานว่าการตัด "บังคับจริง" = control experiment แบบจับคู่ (paired control):
@@ -167,6 +167,8 @@ const PATCH_TARGETS = [
 const CP_PATCH_TARGETS = [
   { label: 'child_process.spawn', key: 'spawn' },
   { label: 'child_process.spawnSync', key: 'spawnSync' },
+  { label: 'child_process.exec', key: 'exec' },
+  { label: 'child_process.execSync', key: 'execSync' },
   { label: 'child_process.execFile', key: 'execFile' },
   { label: 'child_process.execFileSync', key: 'execFileSync' },
   { label: 'child_process.fork', key: 'fork' },
@@ -463,6 +465,10 @@ test('B1 harness: เรนเดอร์ diagram จาก fixture ผ่า�
     assert.equal(trips.at(-1).label, 'globalThis.fetch');
     await expectBlocked(() => cpCjs.execFileSync('echo', ['hi']));
     assert.equal(trips.at(-1).label, 'child_process.execFileSync');
+    await expectBlocked(() => cpCjs.execSync('echo hi'));
+    assert.equal(trips.at(-1).label, 'child_process.execSync');
+    await expectBlocked(() => cpCjs.exec('echo hi'));
+    assert.equal(trips.at(-1).label, 'child_process.exec');
   });
 });
 

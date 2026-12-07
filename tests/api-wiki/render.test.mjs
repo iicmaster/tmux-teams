@@ -1821,7 +1821,7 @@ test('PR #124 regressions: fail-closed repo tools default, cross-scope PASS bloc
   const crossScope = evaluateEvidenceStatus({
     records: [
       mkRec('ev-ci', { scope: 'ci', environment: 'ci', case_ids: ['TC-1'] }),
-      mkRec('ev-stg', { scope: 'staging', environment: 'staging', case_ids: ['TC-2'] }),
+      mkRec('ev-stg', { scope: 'deployment', environment: 'staging', case_ids: ['TC-2'] }),
     ],
     current: cur,
     requiredCaseIds: ['TC-1', 'TC-2'],
@@ -1884,6 +1884,47 @@ test('PR #124 regressions: fail-closed repo tools default, cross-scope PASS bloc
       requiredCaseIds: ['TC-1'],
     }).status,
     'PASS',
+  );
+
+  // 4) cross-scope / cross-env / stale supersedes ต้องห้ามลบ FAIL ของ group อื่นหรือ FAIL ปัจจุบัน
+  assert.equal(
+    evaluateEvidenceStatus({
+      records: [
+        mkRec('ev-prod-fail', { scope: 'deployment', environment: 'production', verdict: 'fail' }),
+        mkRec('ev-ci-pass', { scope: 'ci', environment: 'ci', supersedes: 'ev-prod-fail', case_ids: ['TC-1'] }),
+      ],
+      current: cur,
+      requiredCaseIds: ['TC-1'],
+    }).status,
+    'FAIL',
+  );
+  assert.equal(
+    evaluateEvidenceStatus({
+      records: [
+        mkRec('ev-prod-fail', { scope: 'deployment', environment: 'production', verdict: 'fail' }),
+        mkRec('ev-stg-pass', { scope: 'deployment', environment: 'staging', supersedes: 'ev-prod-fail', case_ids: ['TC-1'] }),
+      ],
+      current: cur,
+      requiredCaseIds: ['TC-1'],
+    }).status,
+    'FAIL',
+  );
+  assert.equal(
+    evaluateEvidenceStatus({
+      records: [
+        mkRec('ev-cur-fail', { scope: 'ci', environment: 'ci', verdict: 'fail' }),
+        mkRec('ev-stale-pass', {
+          scope: 'ci',
+          environment: 'ci',
+          source_digest: 'sha256:old',
+          supersedes: 'ev-cur-fail',
+          case_ids: ['TC-1'],
+        }),
+      ],
+      current: cur,
+      requiredCaseIds: ['TC-1'],
+    }).status,
+    'FAIL',
   );
 });
 
