@@ -6,10 +6,10 @@
 import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync,
-  readdirSync, realpathSync, unlinkSync, writeFileSync,
+  accessSync, appendFileSync, closeSync, constants as fsConstants, copyFileSync, existsSync,
+  mkdirSync, openSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync,
 } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { OPENCODE_PACKAGE_SPEC } from '../../party-mode/scripts/review-profiles.mjs'
@@ -44,6 +44,68 @@ const VALID_VERDICT_SOURCES = new Set([
 
 function sha256Text(text) {
   return `sha256:${createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex')}`
+}
+
+export function resolveBinaryPath(name, pathEnv = process.env.PATH ?? '') {
+  if (!name) return null
+  for (const dir of String(pathEnv).split(delimiter)) {
+    if (!dir) continue
+    const candidate = join(dir, name)
+    try {
+      accessSync(candidate, fsConstants.X_OK)
+      return realpathSync(candidate)
+    } catch {
+      // continue searching PATH
+    }
+  }
+  return null
+}
+
+export function buildAgentDispatchEnv(agentSpec, baseEnv = process.env) {
+  const isReadOnly = agentSpec.execution_mode === 'read-only' || agentSpec.execution_mode === 'plan'
+  const env = {
+    ...baseEnv,
+    INITIAL_AGENT_MODE: isReadOnly ? 'read-only' : 'agent-full-access',
+    ACP_PERMISSIONS: isReadOnly ? 'deny' : 'default',
+    ACP_SESSION_RECEIPT_REQUIRED: '1',
+    ACP_SESSION_OPERATION: 'new',
+  }
+
+  let adapterArg = agentSpec.adapter
+  if (agentSpec.adapter === 'opencode') {
+    const qualified = agentSpec.model.includes('/') ? agentSpec.model : `opencode/${agentSpec.model}`
+    env.ACP_CMD = `npx -y ${OPENCODE_PACKAGE_SPEC} acp`
+    env.ACP_MODEL = qualified
+    env.ACP_EXPECT_MODEL = qualified
+    adapterArg = 'claude'
+  } else {
+    env.ACP_MODEL = agentSpec.model
+    env.ACP_EXPECT_MODEL = agentSpec.adapter === 'claude' && agentSpec.model.startsWith('claude-opus')
+      ? 'opus'
+      : agentSpec.model
+  }
+
+  if (agentSpec.adapter === 'codex' && !env.CODEX_PATH) {
+    const resolvedCodex = resolveBinaryPath('codex', env.PATH)
+    if (resolvedCodex) env.CODEX_PATH = resolvedCodex
+  }
+
+  if (agentSpec.adapter === 'agy') {
+    if (!env.AGY_BIN) {
+      const resolvedAgy = resolveBinaryPath('agy', env.PATH)
+      if (resolvedAgy) env.AGY_BIN = resolvedAgy
+    }
+    if (!env.AGY_SKIP_DOWNLOAD) {
+      env.AGY_SKIP_DOWNLOAD = '1'
+    }
+    delete env.ACP_REASONING_EFFORT
+    delete env.ACP_EXPECT_REASONING_EFFORT
+  } else if (agentSpec.reasoning_effort) {
+    env.ACP_REASONING_EFFORT = agentSpec.reasoning_effort
+    env.ACP_EXPECT_REASONING_EFFORT = agentSpec.reasoning_effort
+  }
+
+  return { adapterArg, env }
 }
 
 function assertSafeTokenId(tokenId) {
@@ -433,13 +495,39 @@ export function mergeTokenWorktree(repo, tokenId, { autoMerge = false } = {}) {
   // Auto-commit pending non-runtime changes inside the isolated token worktree
   const wtStatus = spawnSync(
     'git',
-    ['status', '--porcelain', '--', '.', ':!.tmux-teams', ':!.mailbox-out'],
+    ['status', '--porcelain', '-z', '-uall', '--', '.', ':!.tmux-teams', ':!.mailbox-out'],
     { cwd: info.worktree_dir, encoding: 'utf8' },
   )
-  if (wtStatus.stdout.trim().length > 0) {
+  if (wtStatus.status !== 0) {
+    return {
+      ok: false,
+      code: 'worktree_stage_failed',
+      merged: false,
+      branch: info.branch,
+      reason: `git status in worktree failed: ${wtStatus.stderr.trim()}`,
+    }
+  }
+  const rawTokens = wtStatus.stdout.split('\0')
+  const stagePaths = []
+  for (let i = 0; i < rawTokens.length; i++) {
+    const entry = rawTokens[i]
+    if (!entry) continue
+    const xy = entry.slice(0, 2)
+    const filePath = entry.slice(3)
+    const isRuntime = (p) => (
+      p === '.tmux-teams' || p.startsWith('.tmux-teams/')
+      || p === '.mailbox-out' || p.startsWith('.mailbox-out/')
+    )
+    if (filePath && !isRuntime(filePath)) stagePaths.push(filePath)
+    if (xy[0] === 'R' || xy[0] === 'C') {
+      const origPath = rawTokens[++i]
+      if (origPath && !isRuntime(origPath)) stagePaths.push(origPath)
+    }
+  }
+  if (stagePaths.length > 0) {
     const addRes = spawnSync(
       'git',
-      ['add', '--', '.', ':!.tmux-teams', ':!.mailbox-out'],
+      ['add', '-A', '--', ...stagePaths],
       { cwd: info.worktree_dir, encoding: 'utf8' },
     )
     if (addRes.status !== 0) {
@@ -527,32 +615,7 @@ function defaultExecAgent({ agentId, agentSpec, workdir, outboxPath, briefText, 
   const briefFile = `${outboxPath}.brief.md`
   writeFileSync(briefFile, briefText, 'utf8')
 
-  const isReadOnly = agentSpec.execution_mode === 'read-only' || agentSpec.execution_mode === 'plan'
-  const env = {
-    ...process.env,
-    INITIAL_AGENT_MODE: isReadOnly ? 'read-only' : 'agent-full-access',
-    ACP_PERMISSIONS: isReadOnly ? 'deny' : 'approve',
-    ACP_SESSION_RECEIPT_REQUIRED: '1',
-    ACP_SESSION_OPERATION: 'new',
-  }
-
-  let adapterArg = agentSpec.adapter
-  if (agentSpec.adapter === 'opencode') {
-    const qualified = agentSpec.model.includes('/') ? agentSpec.model : `opencode/${agentSpec.model}`
-    env.ACP_CMD = `npx -y ${OPENCODE_PACKAGE_SPEC} acp`
-    env.ACP_MODEL = qualified
-    env.ACP_EXPECT_MODEL = qualified
-    adapterArg = 'claude'
-  } else {
-    env.ACP_MODEL = agentSpec.model
-    env.ACP_EXPECT_MODEL = agentSpec.adapter === 'claude' && agentSpec.model.startsWith('claude-opus')
-      ? 'opus'
-      : agentSpec.model
-  }
-  if (agentSpec.reasoning_effort && agentSpec.adapter !== 'agy') {
-    env.ACP_REASONING_EFFORT = agentSpec.reasoning_effort
-    env.ACP_EXPECT_REASONING_EFFORT = agentSpec.reasoning_effort
-  }
+  const { adapterArg, env } = buildAgentDispatchEnv(agentSpec, process.env)
 
   const dispatchRes = spawnSync(
     process.execPath,

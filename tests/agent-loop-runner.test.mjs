@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,8 +12,11 @@ import { AGENT_WORKFLOW_FILE, buildDefaultAgentWorkflow } from '../plugins/tmux-
 import {
   acquireTokenLease,
   answerAgentGate,
+  buildAgentDispatchEnv,
   captureTreeDigest,
+  ensureTokenWorktree,
   hopOutboxPath,
+  mergeTokenWorktree,
   parseReviewGateReport,
   readAgentRunLedger,
   releaseTokenLease,
@@ -478,5 +481,70 @@ test('contract: captureTreeDigest ignores .tmux-teams and .mailbox-out even with
       if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL
       else process.env.GIT_CONFIG_GLOBAL = prevGlobal
     }
+  }, { initGit: true })
+})
+
+test('buildAgentDispatchEnv resolves CODEX_PATH / AGY_BIN and strips AGY reasoning effort', () => {
+  const binDir = mkdtempSync(join(tmpdir(), 'runner-bin-'))
+  try {
+    const fakeCodex = join(binDir, 'codex')
+    const fakeAgy = join(binDir, 'agy')
+    writeFileSync(fakeCodex, '#!/bin/sh\nexit 0\n', 'utf8')
+    writeFileSync(fakeAgy, '#!/bin/sh\nexit 0\n', 'utf8')
+    chmodSync(fakeCodex, 0o755)
+    chmodSync(fakeAgy, 0o755)
+
+    const codexRes = buildAgentDispatchEnv(
+      { adapter: 'codex', model: 'gpt-6-luna', reasoning_effort: 'max', execution_mode: 'write' },
+      { PATH: binDir },
+    )
+    assert.equal(codexRes.adapterArg, 'codex')
+    assert.equal(codexRes.env.CODEX_PATH, realpathSync(fakeCodex))
+    assert.equal(codexRes.env.ACP_PERMISSIONS, 'default')
+    assert.equal(codexRes.env.ACP_REASONING_EFFORT, 'max')
+    assert.equal(codexRes.env.ACP_EXPECT_REASONING_EFFORT, 'max')
+
+    const agyRes = buildAgentDispatchEnv(
+      { adapter: 'agy', model: 'gemini-pro-orchestrator-neon', reasoning_effort: 'high', execution_mode: 'read-only' },
+      { PATH: binDir, ACP_REASONING_EFFORT: 'high', ACP_EXPECT_REASONING_EFFORT: 'high' },
+    )
+    assert.equal(agyRes.adapterArg, 'agy')
+    assert.equal(agyRes.env.AGY_BIN, realpathSync(fakeAgy))
+    assert.equal(agyRes.env.AGY_SKIP_DOWNLOAD, '1')
+    assert.equal(agyRes.env.ACP_PERMISSIONS, 'deny')
+    assert.equal(agyRes.env.ACP_REASONING_EFFORT, undefined)
+    assert.equal(agyRes.env.ACP_EXPECT_REASONING_EFFORT, undefined)
+
+    const ocRes = buildAgentDispatchEnv(
+      { adapter: 'opencode', model: 'deepseek-v4.1-flash-free', execution_mode: 'write' },
+      { PATH: binDir },
+    )
+    assert.equal(ocRes.adapterArg, 'claude')
+    assert.equal(ocRes.env.ACP_MODEL, 'opencode/deepseek-v4.1-flash-free')
+    assert.equal(ocRes.env.ACP_EXPECT_MODEL, 'opencode/deepseek-v4.1-flash-free')
+    assert.match(ocRes.env.ACP_CMD, /^npx -y /)
+  } finally {
+    rmSync(binDir, { recursive: true, force: true })
+  }
+})
+
+test('mergeTokenWorktree stages and merges when .gitignore ignores .tmux-teams and .mailbox-out', async () => {
+  await withTempRepo('runner-gitignore-merge-', async (repo) => {
+    writeFileSync(join(repo, '.gitignore'), '.tmux-teams/agent-runs/\n.tmux-teams/worktrees/\n.mailbox-out/\n', 'utf8')
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'add gitignore'], { cwd: repo, encoding: 'utf8' })
+
+    const wt = ensureTokenWorktree(repo, 'tok_gi_merge')
+    assert.equal(wt.ok, true)
+    mkdirSync(join(wt.workdir, '.tmux-teams', 'runner-logs'), { recursive: true })
+    writeFileSync(join(wt.workdir, '.tmux-teams', 'runner-logs', 'dev.log'), 'log\n', 'utf8')
+    mkdirSync(join(wt.workdir, '.mailbox-out'), { recursive: true })
+    writeFileSync(join(wt.workdir, '.mailbox-out', 'dev'), 'outbox\n', 'utf8')
+    writeFileSync(join(wt.workdir, 'feature.txt'), 'hello\n', 'utf8')
+
+    const res = mergeTokenWorktree(repo, 'tok_gi_merge', { autoMerge: true })
+    assert.equal(res.ok, true, res.reason)
+    assert.equal(res.merged, true)
+    assert.equal(readFileSync(join(repo, 'feature.txt'), 'utf8'), 'hello\n')
   }, { initGit: true })
 })
