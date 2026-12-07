@@ -1,10 +1,16 @@
 // extractor Go (gin) — สกัด route แบบ static จาก <recv>.GET/POST/.../Any/Handle + Group/Use
-// fail closed: path/group/receiver ที่ resolve ไม่ได้ = reason (ไม่เดา)
+// fail closed แบบ default-deny: ทุก identifier ที่ proof พึ่ง (receiver, ตัวแปร group, gin alias, ชื่อ factory,
+// handler ident, range var) เชื่อได้ก็ต่อเมื่อ "ทุกการปรากฏ" ของ token ในฟังก์ชันที่ครอบ (รวม signature) อยู่ใน grammar ปิด:
+//   binding (ต้องมีพอดี 1 ตัวสำหรับ local · 0 ตัวสำหรับชื่อระดับ package/file):
+//     B1 parameter/receiver ใน signature · B2 `x := <RHS>` ต้นประโยค ที่ depth 1 · B3 `for _, x := range <literal>` ที่ depth 1
+//   การอ่าน: R1 `x.Sel` · R2 `x(` · R3 argument `(x` / `, x` ตามด้วย `,` `)` · R4 element/value ใน composite `{x,` `K: x}` · R5 `return x` · R6 ชื่อชนิด `T{`
+//   รูปอื่นใด (`x =`, `x, y :=`, `var`, func literal param, named result, `&x`, `x++`, `x == ...` ฯลฯ) = route ที่พึ่ง x เป็น unresolved
+// RHS ที่อนุญาต: `<ginAlias>.New()`/`.Default()` · factory `F()`/`pkg.F()` ที่มี `return v` ตัวเดียว · `<p>.Group("lit", mw...)`
+// parameter = engine เมื่อทุก call site resolve receiver type ได้ (`T{}`/`&T{}`/`F()`→*T/`x :=`/range literal) และส่ง engine เดียวกัน
+// ไฟล์ใน proof chain (declaration, call site, factory, handler) มี build constraint หรือ `import "C"` = build_constrained
 // - path param gin ':id' → '{id}' ให้ตรงรูปที่ spa-callers.templateMatchesPath และ Laravel ใช้
 // - catch-all '*name' → '{name}' + reason catch_all_param (template เทียบได้ทีละ segment เท่านั้น)
-// - receiver ที่ไม่ได้มาจาก .Group() ในไฟล์เดียวกัน = root (prefix ว่าง) — ไม่ตามข้ามฟังก์ชัน/ไฟล์
-//   shortcut: ไม่ทำ interprocedural (เช่น RegisterRoutes(g) ที่ caller ส่ง group มา) — อัปเกรดเมื่อมี repo ที่ทำแบบนั้นจริง
-// - Group var ผูกภายใน top-level func เดียว (ไม่แยก block ซ้อนใน func)
+// - receiver ที่พิสูจน์ไม่ได้ → prefix ว่าง + receiver_origin_unproven (ไม่เดา prefix)
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { assertContainedPath, joinRepoRel, normalizeRelRoot } from './repo-config.mjs';
@@ -134,7 +140,7 @@ export function ginPathToTemplate(p) {
   return { path: out, catchAll };
 }
 
-/** เดินหาไฟล์ .go (ไม่รวม _test.go) · หยุดที่โฟลเดอร์ย่อยที่มี go.mod ของตัวเอง (module ซ้อน) */
+/** เดินหาไฟล์ .go (ไม่รวม _test.go และชื่อขึ้นต้น _ หรือ . ที่ go tool ข้าม) · หยุดที่โฟลเดอร์ย่อยที่มี go.mod ของตัวเอง (module ซ้อน) */
 function listGoFiles(dir, out = [], isRoot = true) {
   if (!isRoot && existsSync(join(dir, 'go.mod'))) return out;
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -142,20 +148,22 @@ function listGoFiles(dir, out = [], isRoot = true) {
     if (e.isDirectory()) {
       if (SKIP_DIRS.has(e.name) || e.name.startsWith('.') || e.name.startsWith('_')) continue;
       listGoFiles(join(dir, e.name), out, false);
-    } else if (e.isFile() && e.name.endsWith('.go') && !e.name.endsWith('_test.go')) {
+    } else if (e.isFile() && e.name.endsWith('.go') && !e.name.endsWith('_test.go') && !e.name.startsWith('_') && !e.name.startsWith('.')) {
       out.push(join(dir, e.name));
     }
   }
   return out;
 }
-
 const CALL_RE = new RegExp(`(?<![\\w.])([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)?(\\)?)\\s*\\.\\s*(${[...VERBS, 'Any', 'Handle', 'Group', 'Use', ...UNSUPPORTED].join('|')})\\s*\\(`, 'g');
-const FUNC_RE = /^func\s*(?:\(\s*([A-Za-z_]\w*)?\s*\*?\s*([A-Za-z_]\w*)(?:\[[^\]]*\])?\s*\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)?\(([^)]*)\)/gm;
+const FUNC_RE = /^func\s*(?:\(\s*([A-Za-z_]\w*)?\s*\*?\s*([A-Za-z_]\w*)(?:\[[^\]]*\])?\s*\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)?\(([^)]*)\)/gmd;
 const MAX_ORIGIN_DEPTH = 4;
 const GIN_IMPORT = 'github.com/gin-gonic/gin';
 const GOOS = 'aix|android|darwin|dragonfly|freebsd|hurd|illumos|ios|js|linux|nacl|netbsd|openbsd|plan9|solaris|wasip1|windows|zos';
 const GOARCH = '386|amd64|amd64p32|arm|armbe|arm64|arm64be|loong64|mips|mipsle|mips64|mips64le|mips64p32|mips64p32le|ppc|ppc64|ppc64le|riscv|riscv64|s390|s390x|sparc|sparc64|wasm';
 const BUILD_NAME_RE = new RegExp(`_(?:(?:${GOOS})(?:_(?:${GOARCH}))?|${GOARCH})\\.go$`);
+const IDENT = /^[A-Za-z_]\w*$/;
+// หลัง token เป็น LHS ของ assignment (x =, x, y :=, x += , x++ ...) — รูปเขียน ไม่ใช่การอ่าน
+const LHS_AFTER = /^\s*(?:,\s*[\w.*[\]]+\s*)*(?::=|<<=|>>=|&\^=|[-+*/%&|^]=|=(?!=)|\+\+|--)/;
 
 function paramNames(text) {
   return text.split(',').map((x) => x.trim()).filter(Boolean).map((x) => /^([A-Za-z_]\w*)/.exec(x)?.[1] ?? '');
@@ -167,7 +175,7 @@ function indexFuncs(f) {
     const open = f.masked.indexOf('{', m.index + m[0].length);
     const end = open === -1 ? -1 : matchParen(f.masked, open);
     out.push({
-      file: f, name: m[3], recvName: m[1] ?? null, recvType: m[2] ?? null, params: paramNames(m[4]),
+      file: f, name: m[3], namePos: m.indices[3][0], recvName: m[1] ?? null, recvType: m[2] ?? null, params: paramNames(m[4]),
       ret: open === -1 ? '' : f.masked.slice(m.index + m[0].length, open).trim(),
       start: m.index, bodyOpen: open, end: end === -1 ? f.masked.length : end,
     });
@@ -185,20 +193,6 @@ function parseImports(commentMasked) {
   return map;
 }
 
-/** ปลาย block '{' ที่ครอบ pos ในสุด (ข้าม ( [ ที่ครอบอยู่) */
-function blockEndAt(masked, pos) {
-  let depth = 0;
-  for (let i = pos - 1; i >= 0; i -= 1) {
-    const ch = masked[i];
-    if (ch === '}' || ch === ')' || ch === ']') depth += 1;
-    else if (ch === '{' || ch === '(' || ch === '[') {
-      if (depth > 0) depth -= 1;
-      else if (ch === '{') { const e = matchParen(masked, i); return e === -1 ? masked.length : e; }
-    }
-  }
-  return masked.length;
-}
-
 /** ความลึก '{' ของ pos ภายในตัว func (1 = ตัวฟังก์ชันโดยตรง) · ไม่อยู่ใน func = 0 */
 function braceDepth(fn, pos) {
   if (!fn || fn.bodyOpen === -1 || pos <= fn.bodyOpen) return 0;
@@ -210,18 +204,82 @@ function braceDepth(fn, pos) {
   return d;
 }
 
+/** วงเล็บเปิดในสุดที่ครอบ pos (ค้นใน [lo, pos)) — index หรือ -1 */
+function innerOpen(s, lo, pos) {
+  let depth = 0;
+  for (let i = pos - 1; i >= lo; i -= 1) {
+    const ch = s[i];
+    if (ch === ')' || ch === ']' || ch === '}') depth += 1;
+    else if (ch === '(' || ch === '[' || ch === '{') { if (depth === 0) return i; depth -= 1; }
+  }
+  return -1;
+}
+
 const escRe = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** ชื่อ n ถูกผูกใหม่ใน fn ก่อน pos (parameter, :=, var, parameter ของ func literal) */
-function shadowedIn(fn, n, pos) {
-  if (!fn) return false;
-  if (fn.params.includes(n) || fn.recvName === n) return true;
-  const body = fn.file.masked.slice(fn.bodyOpen, pos);
-  const e = escRe(n);
-  return new RegExp(`(?<![\\w.])${e}\\s*(?:,\\s*[A-Za-z_]\\w*\\s*)*:=`).test(body)
-    || new RegExp(`,\\s*${e}\\s*(?:,\\s*[A-Za-z_]\\w*\\s*)*:=`).test(body)
-    || new RegExp(`\\bvar\\s+${e}\\b`).test(body)
-    || new RegExp(`func\\s*\\([^)]*(?<![\\w.])${e}\\s`).test(body);
+/**
+ * จัดทุกการปรากฏของ name ใน fn (signature + body) ตาม grammar ปิด (ดู header)
+ * คืน { binds: [{kind: 'param'|'define'|'range', pos, rhs}], bad: [pos] }
+ */
+function classifyName(fn, name) {
+  const s = fn.file.masked;
+  const re = new RegExp(`(?<![\\w.])${escRe(name)}(?!\\w)`, 'g');
+  const binds = [];
+  const bad = [];
+  const sigEnd = fn.bodyOpen === -1 ? fn.end : fn.bodyOpen;
+  for (const m of s.slice(fn.start, sigEnd).matchAll(re)) {
+    const p = fn.start + m.index;
+    if (p === fn.namePos || /^\s*\.\s*[A-Za-z_]/.test(s.slice(p + name.length, p + name.length + 40))) continue; // ชื่อ func เอง · pkg.Type
+    if (fn.recvName === name || fn.params.includes(name)) binds.push({ kind: 'param', pos: p }); else bad.push(p); // named result/type ชนชื่อ
+  }
+  if (fn.bodyOpen === -1) return { binds, bad };
+  for (const m of s.slice(fn.bodyOpen + 1, fn.end).matchAll(re)) {
+    const p = fn.bodyOpen + 1 + m.index;
+    const after = s.slice(p + name.length, p + name.length + 300);
+    const before = s.slice(Math.max(fn.bodyOpen, p - 300), p);
+    const prevT = before.replace(/[ \t]+$/, ''); // ตัดเฉพาะ space/tab — newline ยังนับเป็นต้นประโยค
+    const pc = prevT.slice(-1);
+    const prevNs = before.trimEnd();
+    const pn = prevNs.slice(-1);
+    const nc = after.trimStart()[0] ?? '';
+    const depth1 = braceDepth(fn, p) === 1;
+    const def = /^[ \t]*:=[ \t]*/.exec(after);
+    if (def && (pc === '\n' || pc === '{' || pc === ';')) { // B2
+      if (depth1) binds.push({ kind: 'define', pos: p, rhs: p + name.length + def[0].length }); else bad.push(p);
+      continue;
+    }
+    const rg = /^\s*:=\s*range\b/.exec(after);
+    if (rg && /\bfor\s+_\s*,\s*$/.test(before)) { // B3
+      if (depth1) binds.push({ kind: 'range', pos: p, rhs: p + name.length + rg[0].length }); else bad.push(p);
+      continue;
+    }
+    if (LHS_AFTER.test(after)) { bad.push(p); continue; }
+    if (/^\s*\{/.test(after)) continue; // R6 ชื่อชนิดใน composite literal T{ / &T{
+    if (pn === '&' && prevNs.slice(-2) !== '&&') { bad.push(p); continue; }
+    if (/^\s*\.\s*[A-Za-z_]/.test(after) || /^\s*\(/.test(after)) continue; // R1 R2
+    const io = innerOpen(s, fn.bodyOpen + 1, p);
+    const opener = io === -1 ? '' : s[io];
+    if (opener === '(' && (pn === '(' || pn === ',') && (nc === ',' || nc === ')')
+      && !/(?:\b(?:func|var|const|type|import)|\))\s*$/.test(s.slice(Math.max(0, io - 40), io))) continue; // R3 (ไม่ใช่ param list/var group)
+    if (opener === '{' && (pn === '{' || pn === ',' || (pn === ':' && prevNs.slice(-2) !== '::')) && (nc === ',' || nc === '}')) continue; // R4
+    if (/\breturn$/.test(prevT) && /^[ \t]*(?:[\n,;}]|$)/.test(after)) continue; // R5
+    bad.push(p);
+  }
+  return { binds, bad };
+}
+
+/** expression ทั้งก้อนที่ start: `[&]X(...)` หรือ `[&]X{...}` (X = ident | pkg.ident) จบที่วงเล็บปิด — ไม่มี chain ต่อท้าย */
+function exprAt(g, start, end = null) {
+  const s = g.masked;
+  const m = /^\s*(&?)\s*([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)?)\s*([({])/.exec(s.slice(start, start + 300));
+  if (!m) return null;
+  const open = start + m[0].length - 1;
+  const close = matchParen(s, open);
+  if (close === -1) return null;
+  let stop = end;
+  if (stop === null) { stop = s.indexOf('\n', close); if (stop === -1) stop = s.length; }
+  if (!/^\s*;?\s*$/.test(s.slice(close + 1, stop))) return null;
+  return { amp: m[1] === '&', callee: m[2].replace(/\s+/g, ''), kind: m[3] === '(' ? 'call' : 'composite', open, close };
 }
 
 export function extractGo(repoRoot, rootRel = '.', appId = null) {
@@ -261,14 +319,18 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
     const code = readFileSync(abs, 'utf8');
     const cm = maskGoComments(code);
     const head = code.slice(0, Math.max(0, cm.search(/^package\s/m)));
-    const constrained = /^\s*\/\/(?:go:build\s|\s*\+build\s)/m.test(head) || BUILD_NAME_RE.test(abs);
-    return { abs, rel, code, masked: maskGoStrings(cm), imports: parseImports(cm), constrained, dir: rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '.' };
+    const imports = parseImports(cm);
+    // import "C" = cgo → implicit build constraint (ต้องมี cgo)
+    const constrained = /^\s*\/\/(?:go:build\s|\s*\+build\s)/m.test(head) || BUILD_NAME_RE.test(abs) || [...imports.values()].includes('C');
+    return { abs, rel, code, masked: maskGoStrings(cm), imports, constrained, dir: rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '.' };
   });
   stats.go_files = files.length;
   const byDir = new Map();
+  const byRel = new Map();
   const funcs = [];
   for (const f of files) {
     byDir.set(f.dir, [...(byDir.get(f.dir) ?? []), f]);
+    byRel.set(f.rel, f);
     f.funcs = indexFuncs(f);
     funcs.push(...f.funcs);
   }
@@ -281,6 +343,28 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
   };
   const pkgFilesRel = (dir) => (byDir.get(dir) ?? []).map((x) => x.rel);
   const ginAliasOf = (f) => [...f.imports].find(([, p]) => p === GIN_IMPORT)?.[0] ?? null;
+
+  const classMemo = new Map();
+  function classify(fn, name) {
+    const k = `${fn.file.rel}#${fn.start}#${name}`;
+    if (!classMemo.has(k)) classMemo.set(k, classifyName(fn, name));
+    return classMemo.get(k);
+  }
+  const where = (fn, pos) => `${fn.file.rel}:${lineOf(fn.file.code, pos)}`;
+  /** local: binding เดียวพอดี + การปรากฏอื่นอยู่ใน grammar — คืน binding หรือ {err} */
+  function bindingOf(fn, name) {
+    const c = classify(fn, name);
+    if (c.bad.length > 0) return { err: `${name} ปรากฏในรูปนอก grammar ที่ ${where(fn, c.bad[0])}` };
+    if (c.binds.length !== 1) return { err: `${name} มี binding ${c.binds.length} ตัวใน ${fn.name} (ต้องพอดี 1)` };
+    return c.binds[0];
+  }
+  /** ชื่อระดับ package/file (import alias, func ในแพ็กเกจ) — ต้องไม่มี local ชื่อชนเลยใน fn */
+  function pkgNameErr(fn, name) {
+    const c = classify(fn, name);
+    if (c.bad.length > 0) return `${name} ปรากฏในรูปนอก grammar ที่ ${where(fn, c.bad[0])}`;
+    if (c.binds.length > 0) return `${name} ถูกผูกเป็น local ใน ${fn.name} ที่ ${where(fn, c.binds[0].pos)} — ชนชื่อระดับ package`;
+    return null;
+  }
 
   /** func ระดับ package ที่ถูกเรียกแบบ alias.F หรือ F จากไฟล์ f — คืน func เดียวหรือ null */
   function resolveCallee(f, callee) {
@@ -310,132 +394,204 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
     return out;
   }
 
-  /** ชนิดของ expression แบบ whitelist: T{}/&T{}/pkg.T{} · F()/pkg.F() ที่ return *T · ident := ... · range []iface{...} */
-  function typesOf(g, fn2, expr, pos, d = 0) {
-    const e = expr.trim();
-    let m = /^&?\s*(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*\{/.exec(e);
-    if (m) {
-      const dir = m[1] ? pkgDirOf(g.imports.get(m[1])) : g.dir;
-      return dir === null ? null : { types: [{ dir, type: m[2] }], range: false };
+  /** ชนิดของ expression [start,end): T{}/&T{}/pkg.T{} · F()/pkg.F() ที่ return T/*T — qualifier ต้องไม่ชน local */
+  function typesOfExpr(g, fn2, start, end, d) {
+    if (!fn2 || d > 3) return null;
+    const ex = exprAt(g, start, end);
+    if (!ex) return null;
+    const q = ex.callee.split('.');
+    if (pkgNameErr(fn2, q[0])) return null;
+    if (ex.kind === 'composite') {
+      const dir = q.length === 2 ? pkgDirOf(g.imports.get(q[0])) : g.dir;
+      return dir === null ? null : { types: [{ dir, type: q[q.length - 1] }], range: null };
     }
-    m = /^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)\s*\(/.exec(e);
-    if (m) {
-      const callee = resolveCallee(g, m[1]);
-      const t = callee && /^\*?\s*([A-Za-z_]\w*)$/.exec(callee.ret);
-      return t ? { types: [{ dir: callee.file.dir, type: t[1] }], range: false } : null;
-    }
-    if (!/^[A-Za-z_]\w*$/.test(e) || !fn2 || d > 3) return null;
-    const body = g.masked.slice(fn2.bodyOpen, pos);
-    const rg = [...body.matchAll(new RegExp(`\\bfor\\s+_\\s*,\\s*${escRe(e)}\\s*:=\\s*range\\s+\\[\\]`, 'g'))].pop();
-    const as = [...body.matchAll(new RegExp(`(?<![\\w.])${escRe(e)}\\s*:=(?!\\s*range\\b)\\s*`, 'g'))].pop();
-    if (rg && (!as || rg.index > as.index)) {
-      let p = fn2.bodyOpen + rg.index + rg[0].length;
-      const it = /^\s*interface\s*\{/.exec(g.masked.slice(p));
-      if (it) p = matchParen(g.masked, p + it[0].length - 1) + 1;
-      else { const tn = /^\s*[A-Za-z_][\w.]*\s*/.exec(g.masked.slice(p)); if (!tn) return null; p += tn[0].length; }
-      if (g.masked[p] !== '{') return null;
-      const close = matchParen(g.masked, p);
-      const types = [];
-      for (const el of splitArgs(g.code, g.masked, p + 1, close)) {
-        const r = typesOf(g, fn2, el.text, el.pos, d + 1);
-        if (!r) return null;
-        types.push(...r.types);
-      }
-      return { types, range: true };
-    }
-    if (!as) return null;
-    const rhsStart = fn2.bodyOpen + as.index + as[0].length;
-    const nl = g.masked.indexOf('\n', rhsStart);
-    return typesOf(g, fn2, g.code.slice(rhsStart, nl === -1 ? undefined : nl), rhsStart, d + 1);
+    if (ex.amp) return null;
+    const callee = resolveCallee(g, ex.callee);
+    const t = callee && /^\*?\s*([A-Za-z_]\w*)$/.exec(callee.ret);
+    return t ? { types: [{ dir: callee.file.dir, type: t[1] }], range: null } : null;
   }
 
-  const methodOwners = (name) => new Set(funcs.filter((x) => x.recvType && x.name === name).map((x) => `${x.file.dir}|${x.recvType}`));
-
-  /**
-   * พิสูจน์ว่า v ที่ pos ใน fn คือ gin engine — {global, files, via, taint} หรือ null
-   * local: v := <gin>.New()/Default()/factory() ที่ depth 1 · param: ทุก call site ที่จับคู่ receiver ได้ส่ง engine
-   */
-  const originMemo = new Map();
-  function engineOrigin(fn, v, pos, depth = 0) {
-    if (!fn || depth > MAX_ORIGIN_DEPTH || !/^[A-Za-z_]\w*$/.test(v)) return null;
-    const f = fn.file;
-    const body = f.masked.slice(fn.bodyOpen, pos);
-    const asgAny = [...body.matchAll(new RegExp(`(?<![\\w.])${escRe(v)}\\s*:?=(?!=)`, 'g'))];
-    if (asgAny.length > 0) {
-      const lastAny = asgAny[asgAny.length - 1];
-      const last = new RegExp(`^${escRe(v)}\\s*:?=\\s*([A-Za-z_][\\w.]*)\\s*\\(\\s*\\)`).exec(body.slice(lastAny.index));
-      const at = fn.bodyOpen + lastAny.index;
-      if (!last || asgAny.some((a) => braceDepth(fn, fn.bodyOpen + a.index) !== 1)) return null;
-      const rhs = last[1];
-      const ga = ginAliasOf(f);
-      let base;
-      if (ga && !shadowedIn(fn, ga, at) && rhs === `${ga}.New`) base = { global: [], files: [f.rel], taint: null };
-      else if (ga && !shadowedIn(fn, ga, at) && rhs === `${ga}.Default`) base = { global: ['gin.Logger()', 'gin.Recovery()'], files: [f.rel], taint: null };
-      else {
-        const fac = rhs.includes('.') && shadowedIn(fn, rhs.split('.')[0], at) ? null : resolveCallee(f, rhs);
-        const ret = fac && [...fac.file.masked.slice(fac.start, fac.end).matchAll(/\breturn\s+([A-Za-z_]\w*)\s*$/gm)];
-        if (!fac || !ret || ret.length !== 1 || braceDepth(fac, fac.start + ret[0].index) !== 1) return null;
-        const o = engineOrigin(fac, ret[0][1], fac.end, depth + 1);
-        if (!o) return null;
-        base = { global: o.global, files: [...o.files, f.rel], taint: o.taint };
-      }
-      const uses = [];
-      let taint = base.taint;
-      for (const u of f.masked.slice(at, pos).matchAll(new RegExp(`(?<![\\w.])${escRe(v)}\\s*\\.\\s*Use\\s*\\(`, 'g'))) {
-        const upos = at + u.index;
-        const open = upos + u[0].length - 1;
-        const close = matchParen(f.masked, open);
-        if (close === -1) return null;
-        if (braceDepth(fn, upos) !== 1) {
-          taint = taint ?? { code: 'conditional_middleware', location: `${f.rel}:${lineOf(f.code, upos)}`, detail: `${v}.Use() อยู่ใน block ซ้อน/เงื่อนไข — ไม่รู้ว่าติดตั้งทุกทาง` };
-          continue;
-        }
-        uses.push(...splitArgs(f.code, f.masked, open + 1, close).map((a) => a.text));
-      }
-      return { global: [...base.global, ...uses], files: base.files, via: 'local', taint };
+  /** ชนิดของ local ident ที่ pos: binding `x := <expr>` หรือ `for _, x := range []I{...}` (คืน range = ช่วง body ของ loop) */
+  function typesOfIdent(g, fn2, e, pos, d) {
+    if (!fn2 || d > 3) return null;
+    const b = bindingOf(fn2, e);
+    if (b.err || b.pos > pos) return null;
+    if (b.kind === 'define') return typesOfExpr(g, fn2, b.rhs, null, d + 1);
+    if (b.kind !== 'range') return null;
+    const s = g.masked;
+    let p = b.rhs;
+    const lb = /^\s*\[\]\s*/.exec(s.slice(p));
+    if (!lb) return null;
+    p += lb[0].length;
+    const it = /^interface\s*\{/.exec(s.slice(p));
+    if (it) p = matchParen(s, p + it[0].length - 1) + 1;
+    else { const tn = /^\*?[A-Za-z_][\w.]*/.exec(s.slice(p)); if (!tn) return null; p += tn[0].length; }
+    p += /^\s*/.exec(s.slice(p))[0].length;
+    if (p <= 0 || s[p] !== '{') return null;
+    const close = matchParen(s, p);
+    const bodyOpen = close === -1 ? -1 : close + 1 + /^\s*/.exec(s.slice(close + 1))[0].length;
+    if (bodyOpen === -1 || s[bodyOpen] !== '{') return null;
+    const types = [];
+    for (const el of splitArgs(g.code, s, p + 1, close)) {
+      const r = IDENT.test(el.text) ? typesOfIdent(g, fn2, el.text, el.pos, d + 1) : typesOfExpr(g, fn2, el.pos, el.pos + el.text.length, d + 1);
+      if (!r || r.range) return null;
+      types.push(...r.types);
     }
-    const idx = fn.params.indexOf(v);
-    if (idx === -1) return null;
-    const key = `${f.rel}#${fn.start}#${v}`;
-    if (originMemo.has(key)) return originMemo.get(key);
+    return { types, range: { start: bodyOpen, end: matchParen(s, bodyOpen) } };
+  }
+
+  /** v.Use(...) ใน fn ช่วง [from, pos): depth 1 = ติดตั้งทุกทาง · ซ้อน = taint conditional_middleware */
+  function usesOf(fn, v, from, pos) {
+    const f = fn.file;
+    const mw = [];
+    let taint = null;
+    for (const u of f.masked.slice(from, pos).matchAll(new RegExp(`(?<![\\w.])${escRe(v)}\\s*\\.\\s*Use\\s*\\(`, 'g'))) {
+      const upos = from + u.index;
+      const open = upos + u[0].length - 1;
+      const close = matchParen(f.masked, open);
+      if (close === -1) return { err: `${v}.Use( ไม่มีวงเล็บปิดที่ ${where(fn, upos)}` };
+      if (braceDepth(fn, upos) !== 1) {
+        taint = taint ?? { code: 'conditional_middleware', location: where(fn, upos), detail: `${v}.Use() อยู่ใน block ซ้อน/เงื่อนไข — ไม่รู้ว่าติดตั้งทุกทาง` };
+        continue;
+      }
+      mw.push(...splitArgs(f.code, f.masked, open + 1, close).map((a) => a.text));
+    }
+    return { mw, taint };
+  }
+
+  /** engine จาก call ทั้ง RHS ไม่มี argument: ginAlias.New/Default หรือ factory ที่ return engine */
+  function engineCall(fn, callee, depth) {
+    const f = fn.file;
+    const parts = callee.split('.');
+    const clash = pkgNameErr(fn, parts[0]);
+    if (clash) return { err: clash };
+    const ga = ginAliasOf(f);
+    if (ga && parts.length === 2 && parts[0] === ga && parts[1] === 'New') return { global: [], files: [f.rel], unresolved: null };
+    if (ga && parts.length === 2 && parts[0] === ga && parts[1] === 'Default') return { global: ['gin.Logger()', 'gin.Recovery()'], files: [f.rel], unresolved: null };
+    const fac = resolveCallee(f, callee);
+    if (!fac) return { err: `${callee}() ไม่ใช่ gin.New/Default หรือ factory ใน module ที่ resolve ได้` };
+    const body = fac.file.masked.slice(fac.bodyOpen, fac.end);
+    const rets = [...body.matchAll(/\breturn\b/g)];
+    const ret = rets.length === 1 ? /^return\s+([A-Za-z_]\w*)\s*$/m.exec(body.slice(rets[0].index)) : null;
+    if (!ret || braceDepth(fac, fac.bodyOpen + rets[0].index) !== 1) return { err: `factory ${fac.name} ต้องมี return ตัวแปรเดียวที่ depth 1` };
+    const o = scopeOf(fac, ret[1], fac.end, depth + 1);
+    if (o.err) return o;
+    if (o.kind !== 'engine') return { err: `factory ${fac.name} คืน group ไม่ใช่ engine` };
+    return { global: o.global, files: [...o.files, f.rel], unresolved: o.unresolved };
+  }
+
+  /** parameter v ของ fn = engine เมื่อทุก call site resolve receiver ได้และส่ง engine ที่ global ตรงกัน */
+  const originMemo = new Map();
+  function paramEngine(fn, v, depth) {
+    const key = `${fn.file.rel}#${fn.start}#${v}`;
+    if (originMemo.has(key)) return originMemo.get(key) ?? { err: `${fn.name} วนเรียกตัวเอง` };
     originMemo.set(key, null); // กันวน
+    const idx = fn.params.indexOf(v);
     let agreed = null;
-    let ok = true;
-    const owners = fn.recvType ? methodOwners(fn.name) : null;
+    let err = null;
     for (const s of sitesOf(fn.name)) {
       const fn2 = fnAt(s.g, s.pos);
-      let viaRange = false;
+      const at = `${s.g.rel}:${lineOf(s.g.code, s.pos)}`;
+      let range = null;
+      if (!fn2) { err = `call site ${at} อยู่นอก func`; break; }
       if (fn.recvType) {
-        if (!s.recv) continue;
-        const t = s.recv.includes('.') ? null : typesOf(s.g, fn2, s.recv, s.pos);
-        if (t) {
-          if (!t.types.some((x) => x.dir === fn.file.dir && x.type === fn.recvType)) continue;
-          viaRange = t.range;
-        } else if (owners.size > 1) { ok = false; break; } // แยก receiver ไม่ได้และมีหลาย type ชื่อ method นี้
+        if (!s.recv) continue; // เรียกแบบไม่มี receiver = func คนละตัว ไม่ใช่ method นี้
+        const t = s.recv.includes('.') ? null : typesOfIdent(s.g, fn2, s.recv, s.pos, 0);
+        if (!t) { err = `call site ${at}: ชนิดของ receiver ${s.recv} resolve ไม่ได้`; break; }
+        if (!t.types.some((x) => x.dir === fn.file.dir && x.type === fn.recvType)) continue;
+        range = t.range;
       } else {
+        const head = s.recv ?? fn.name;
+        if (pkgNameErr(fn2, head)) { err = `call site ${at}: ${pkgNameErr(fn2, head)}`; break; }
+        const dot = !s.recv && [...s.g.imports].some(([a, p]) => a === '.' && pkgDirOf(p) === fn.file.dir);
+        if (dot) { err = `call site ${at}: dot import ของแพ็กเกจ ${fn.file.dir}`; break; }
         const target = s.recv ? (s.recv.includes('.') ? null : pkgDirOf(s.g.imports.get(s.recv))) : s.g.dir;
         if (target !== fn.file.dir) continue;
       }
       const dep = braceDepth(fn2, s.pos);
-      if (!(dep === 1 || (viaRange && dep === 2))) { ok = false; break; }
+      const ok = range ? (dep === 2 && s.pos > range.start && s.pos < range.end) : dep === 1;
+      if (!ok) { err = `call site ${at} อยู่ใน block ซ้อน/เงื่อนไข`; break; }
       const close = matchParen(s.g.masked, s.open);
       const arg = close === -1 ? null : splitArgs(s.g.code, s.g.masked, s.open + 1, close)[idx];
-      const o = arg ? engineOrigin(fn2, arg.text, s.pos, depth + 1) : null;
-      if (!o) { ok = false; break; }
-      const k = JSON.stringify([o.global, o.taint?.code ?? null]);
-      if (agreed && agreed.key !== k) { ok = false; break; }
-      agreed = { key: k, global: o.global, taint: o.taint, files: [...new Set([...(agreed?.files ?? []), ...o.files, s.g.rel])] };
+      const o = arg ? scopeOf(fn2, arg.text, s.pos, depth + 1) : { err: `call site ${at} ไม่มี argument ตำแหน่ง ${idx}` };
+      if (o.err) { err = `call site ${at}: ${o.err}`; break; }
+      if (o.kind !== 'engine' || o.prefix) { err = `call site ${at} ส่ง group ไม่ใช่ engine`; break; }
+      const k = JSON.stringify([o.global, o.unresolved?.code ?? null]);
+      if (agreed && agreed.key !== k) { err = `call site ${at} ส่ง engine ที่ middleware ต่างกัน`; break; }
+      agreed = { key: k, global: o.global, unresolved: o.unresolved, files: [...new Set([...(agreed?.files ?? []), ...o.files, s.g.rel])] };
     }
-    const res = ok && agreed ? { global: agreed.global, files: agreed.files, via: 'param', taint: agreed.taint } : null;
+    const res = err ? { err } : agreed ? { global: agreed.global, files: agreed.files, unresolved: agreed.unresolved } : { err: `ไม่มี call site ของ ${fn.name} ที่ส่ง engine` };
     originMemo.set(key, res);
     return res;
   }
 
-  /** handler แบบ qualified: recv.Field.Method · pkg.Func · Func — ชื่อถูก shadow/พิสูจน์ไม่ได้ = reason */
-  function resolveHandler(f, fn, text, pos) {
+  /**
+   * scope ของ identifier v ที่ pos ใน fn — {kind: 'engine'|'group', prefix, middleware, global, files, unresolved} หรือ {err}
+   * v ต้องผ่าน bindingOf (grammar ปิด) · binding = param (engine ผ่าน call site) | define (gin.New/factory/Group)
+   */
+  function scopeOf(fn, v, pos, depth = 0) {
+    if (!fn) return { err: `${v} อยู่นอก func` };
+    if (depth > MAX_ORIGIN_DEPTH) return { err: `ไล่ที่มาลึกเกิน ${MAX_ORIGIN_DEPTH} ชั้น` };
+    if (!IDENT.test(v)) return { err: `${v} ไม่ใช่ identifier` };
+    const b = bindingOf(fn, v);
+    if (b.err) return b;
+    const f = fn.file;
+    let base;
+    let from;
+    if (b.kind === 'param') {
+      if (!fn.params.includes(v)) return { err: `${v} เป็น receiver ไม่ใช่ parameter` };
+      const o = paramEngine(fn, v, depth);
+      if (o.err) return o;
+      base = { kind: 'engine', prefix: '', middleware: [], global: o.global, files: o.files, unresolved: o.unresolved };
+      from = fn.bodyOpen;
+    } else if (b.kind === 'define') {
+      if (b.pos > pos) return { err: `${v} ถูกใช้ก่อน binding` };
+      const ex = exprAt(f, b.rhs);
+      if (!ex || ex.kind !== 'call' || ex.amp) return { err: `RHS ของ ${v} ที่ ${where(fn, b.pos)} ไม่อยู่ใน grammar` };
+      const args = splitArgs(f.code, f.masked, ex.open + 1, ex.close);
+      const gm = /^([A-Za-z_]\w*)\.Group$/.exec(ex.callee);
+      if (gm) {
+        const parent = scopeOf(fn, gm[1], b.pos, depth + 1);
+        if (parent.err) return parent;
+        const lit = args[0] ? stringLiteral(args[0].text) : null;
+        base = {
+          kind: 'group',
+          prefix: lit === null ? parent.prefix : ginJoinPaths(parent.prefix || '/', lit),
+          middleware: [...parent.middleware, ...args.slice(1).map((a) => a.text)],
+          global: parent.global,
+          files: parent.files,
+          unresolved: parent.unresolved ?? (lit === null ? { code: 'group_prefix_not_literal', location: where(fn, b.pos), detail: `prefix ของ Group ไม่ใช่ string literal: ${args[0]?.text ?? '(ไม่มี)'}` } : null),
+        };
+      } else if (args.length === 0) {
+        const o = engineCall(fn, ex.callee, depth);
+        if (o.err) return o;
+        base = { kind: 'engine', prefix: '', middleware: [], global: o.global, files: o.files, unresolved: o.unresolved };
+      } else {
+        return { err: `RHS ของ ${v} ที่ ${where(fn, b.pos)} ไม่อยู่ใน grammar` };
+      }
+      from = b.pos;
+    } else {
+      return { err: `${v} เป็น range var — ไม่ใช่ engine/group` };
+    }
+    const u = usesOf(fn, v, from, pos);
+    if (u.err) return u;
+    return {
+      ...base,
+      middleware: base.kind === 'group' ? [...base.middleware, ...u.mw] : base.middleware,
+      global: base.kind === 'engine' ? [...base.global, ...u.mw] : base.global,
+      unresolved: base.unresolved ?? u.taint,
+    };
+  }
+
+  /** handler แบบ qualified: recv.Field.Method · pkg.Func · Func — ชื่อหัวต้องผ่าน grammar (recv = binding เดียว · อื่น = ไม่มี local) */
+  function resolveHandler(f, fn, text) {
     const parts = text.split('.');
-    if (fn && parts[0] !== fn.recvName && shadowedIn(fn, parts[0], pos)) {
-      return { reason: ['handler_shadowed', `${parts[0]} ถูกผูกเป็นตัวแปร local ใน ${fn.name} — ไม่ใช่ func ระดับ package`] };
+    if (fn) {
+      const isRecv = fn.recvName === parts[0];
+      const c = classify(fn, parts[0]);
+      if (c.bad.length > 0 || c.binds.length !== (isRecv ? 1 : 0)) {
+        return { reason: ['handler_binding_unproven', c.bad.length > 0 ? `${parts[0]} ปรากฏในรูปนอก grammar ที่ ${where(fn, c.bad[0])}` : `${parts[0]} มี binding local ${c.binds.length} ตัวใน ${fn.name}`] };
+      }
     }
     const one = (hits, what) => (hits.length === 1
       ? { hit: hits[0] }
@@ -445,13 +601,13 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
     }
     if (parts.length === 2) {
       const ip = f.imports.get(parts[0]);
+      if (fn && fn.recvName === parts[0]) {
+        return one(funcs.filter((x) => x.file.dir === f.dir && x.recvType === fn.recvType && x.name === parts[1]), `method ${fn.recvType}.${parts[1]}`);
+      }
       if (ip) {
         const dir = pkgDirOf(ip);
         if (dir === null) return { reason: ['handler_external_package', `${parts[0]} (${ip}) อยู่นอก module`] };
         return one(funcs.filter((x) => x.file.dir === dir && !x.recvType && x.name === parts[1]), `func ${parts[1]} ในแพ็กเกจ ${dir}`);
-      }
-      if (fn && fn.recvName === parts[0]) {
-        return one(funcs.filter((x) => x.file.dir === f.dir && x.recvType === fn.recvType && x.name === parts[1]), `method ${fn.recvType}.${parts[1]}`);
       }
       return { reason: ['handler_not_resolved', `ไม่รู้ชนิดของ ${parts[0]}`] };
     }
@@ -476,8 +632,6 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
   for (const f of files) {
     if (!/\.\s*(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|Any|Handle|Group|Use|Match|Static\w*|NoRoute|NoMethod)\s*\(/.test(f.masked)) continue;
     const masked = f.masked;
-    const versions = []; // binding ของตัวแปร group ตาม lexical block: {name, pos, blockEnd, scope}
-    const visible = (name, pos) => versions.filter((b) => b.name === name && b.pos < pos && b.blockEnd > pos).sort((a, b) => b.pos - a.pos)[0] ?? null;
 
     for (const m of masked.matchAll(CALL_RE)) {
       const recv = m[1] ?? null;
@@ -488,11 +642,19 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
       const line = lineOf(f.code, m.index + m[0].indexOf(op));
       const loc = `${f.rel}:${line}`;
       const fn = fnAt(f, m.index);
-      const direct = braceDepth(fn, m.index) === 1; // whitelist: อยู่ในตัวฟังก์ชันระดับบนสุดโดยตรง
+      const direct = braceDepth(fn, m.index) === 1; // registration ต้องอยู่ในตัวฟังก์ชันระดับบนสุดโดยตรง
       if (close === -1) { problems.push({ code: 'registration_unparsed', location: loc, detail: `.${op}( ไม่มีวงเล็บปิด` }); continue; }
       const args = splitArgs(f.code, masked, open + 1, close);
       if (UNSUPPORTED.includes(op)) {
         problems.push({ code: 'unsupported_registration', location: loc, detail: `.${op}() ไม่รองรับใน extractor go v1` });
+        continue;
+      }
+      if (op === 'Use') continue; // นับใน scopeOf ตอน resolve receiver ของ route
+      if (op === 'Group') {
+        // Group ที่ผูกตัวแปรถูกพิสูจน์ตอน route ใช้ (scopeOf) · ไม่ผูก = route ใต้ group ตามไม่ได้
+        if (!/(?<![\w.])[A-Za-z_]\w*\s*:?=\s*$/.test(masked.slice(Math.max(0, m.index - 200), m.index))) {
+          problems.push({ code: 'group_not_assigned', location: loc, detail: '.Group() ไม่ได้ผูกตัวแปร — route ใต้ group นี้ตามไม่ได้' });
+        }
         continue;
       }
 
@@ -500,58 +662,10 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
       if (viaCall || !recv) {
         scope = { prefix: '', middleware: [], global: [], files: [], unresolved: { code: 'receiver_not_resolved', location: loc, detail: `receiver ของ .${op}() เป็น call expression — ไม่ตาม chain` } };
       } else {
-        const b = visible(recv, m.index);
-        const o = b ? null : engineOrigin(fn, recv, m.index);
-        scope = b ? b.scope
-          : o ? { prefix: '', middleware: [], global: o.global, files: o.files, unresolved: o.taint, via: o.via }
-            : { prefix: '', middleware: [], global: [], files: [], unresolved: { code: 'receiver_origin_unproven', location: loc, detail: `พิสูจน์ไม่ได้ว่า ${recv} คือ gin engine หรือ group ที่รู้ prefix` } };
-      }
-
-      if (op === 'Group') {
-        const before = masked.slice(Math.max(0, m.index - 200), m.index);
-        const asg = /(?<![\w.])([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(:?)=\s*$/.exec(before);
-        if (!asg) {
-          problems.push({ code: 'group_not_assigned', location: loc, detail: '.Group() ไม่ได้ผูกตัวแปร — route ใต้ group นี้ตามไม่ได้' });
-          continue;
-        }
-        const prefixLit = args[0] ? stringLiteral(args[0].text) : null;
-        const unresolved = scope.unresolved
-          ?? (!direct ? { code: 'conditional_group_binding', location: loc, detail: `${asg[1]} ผูก Group ใน block ซ้อน/เงื่อนไข` } : null)
-          ?? (prefixLit === null ? { code: 'group_prefix_not_literal', location: loc, detail: `prefix ของ Group ไม่ใช่ string literal: ${args[0]?.text ?? '(ไม่มี)'}` } : null);
-        const asgPos = m.index - (before.length - asg.index);
-        const prev = visible(asg[1], asgPos);
-        const blockEnd = asg[2] === ':' ? blockEndAt(masked, asgPos) : (prev?.blockEnd ?? fn?.end ?? masked.length);
-        versions.push({
-          name: asg[1],
-          pos: asgPos,
-          blockEnd,
-          scope: {
-            prefix: prefixLit === null ? scope.prefix : ginJoinPaths(scope.prefix || '/', prefixLit),
-            middleware: [...scope.middleware, ...args.slice(1).map((a) => a.text)],
-            global: scope.global,
-            files: scope.files,
-            unresolved,
-          },
-        });
-        continue;
-      }
-      if (op === 'Use') {
-        if (scope.via === 'local') continue; // engine ตัวแปร local: Use นับใน engineOrigin แล้ว (รวม conditional taint)
-        const prev = recv ? visible(recv, m.index) : null;
-        const mw = args.map((a) => a.text);
-        const isEngine = !prev && scope.via === 'param';
-        versions.push({
-          name: recv ?? '',
-          pos: m.index,
-          blockEnd: prev?.blockEnd ?? fn?.end ?? masked.length,
-          scope: {
-            ...scope,
-            middleware: isEngine ? scope.middleware : [...scope.middleware, ...mw],
-            global: isEngine ? [...scope.global, ...mw] : scope.global,
-            unresolved: scope.unresolved ?? (!direct ? { code: 'conditional_middleware', location: loc, detail: `${recv}.Use() อยู่ใน block ซ้อน/เงื่อนไข` } : null),
-          },
-        });
-        continue;
+        const sc = scopeOf(fn, recv, m.index);
+        scope = sc.err
+          ? { prefix: '', middleware: [], global: [], files: [], unresolved: { code: 'receiver_origin_unproven', location: loc, detail: `พิสูจน์ไม่ได้ว่า ${recv} คือ gin engine หรือ group ที่รู้ prefix: ${sc.err}` } }
+          : sc;
       }
 
       let method;
@@ -580,7 +694,6 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
       const reasons = [];
       if (scope.unresolved) reasons.push(scope.unresolved);
       if (!direct) reasons.push({ code: 'conditional_registration', location: loc, detail: 'registration อยู่ใน if/for/switch/select/func literal/block ซ้อน' });
-      if (f.constrained) reasons.push({ code: 'build_constrained', location: f.rel, detail: 'ไฟล์มี build constraint (//go:build, // +build หรือ _GOOS/_GOARCH) — ไม่รู้ build target' });
       const { path, catchAll } = ginPathToTemplate(ginJoinPaths(scope.prefix || '/', lit));
       if (catchAll) reasons.push({ code: 'catch_all_param', location: loc, detail: `catch-all '*' ใน ${lit} จับหลาย segment — template เทียบได้ทีละ segment` });
 
@@ -590,7 +703,7 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
       if (/^func\s*\(/.test(h)) {
         handler = { kind: 'closure', symbol: 'closure', file: f.rel, line };
       } else if (/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(h)) {
-        const res = resolveHandler(f, fn, h, m.index);
+        const res = resolveHandler(f, fn, h);
         if (res.hit) {
           handler = { kind: 'controller', symbol: h, file: res.hit.file.rel, line: lineOf(res.hit.file.masked, res.hit.start) };
           handlerDir = res.hit.file.dir;
@@ -602,6 +715,9 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
         handler = { kind: 'closure', symbol: 'unresolved', file: f.rel, line };
         reasons.push({ code: 'handler_not_resolved', location: loc, detail: `handler รูปไม่รู้จัก: ${h.slice(0, 80)}` });
       }
+      // ทุกไฟล์ใน proof chain (declaration, call site/factory ที่พิสูจน์ engine, handler) ต้องไม่มี build constraint
+      const constrained = [f.rel, ...scope.files, handler.file].find((rel) => byRel.get(rel)?.constrained);
+      if (constrained) reasons.push({ code: 'build_constrained', location: constrained, detail: 'ไฟล์ใน proof chain มี build constraint (//go:build, // +build, _GOOS/_GOARCH หรือ import "C") — ไม่รู้ build target' });
       const declared = [...scope.middleware, ...rest.slice(1, -1).map((a) => a.text)];
       // closure ของไฟล์: ทั้งแพ็กเกจของ handler + go.mod/go.sum + ไฟล์ที่พิสูจน์ engine/global middleware
       // shortcut: ไม่ตาม import ข้ามแพ็กเกจ (service/repo แพ็กเกจอื่น) — บันทึกใน SKILL.md
