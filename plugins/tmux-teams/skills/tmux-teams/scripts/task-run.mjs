@@ -5,7 +5,7 @@
 // Zero runtime dependencies: Node 20+ built-ins only.
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { resolveProjectWorkflowMode } from './agent-workflow.mjs'
@@ -39,16 +39,41 @@ function generateTokenId(seedText) {
   return AGENT_ID_RE.test(raw) ? raw : `tok_${randomUUID().replace(/-/g, '').slice(0, 12)}`
 }
 
-export function persistApprovedSpec(repo, { slugSeed, content, dateStr = todayUtc() }) {
-  const relPath = join('docs', 'specs', `${dateStr}-${slugify(slugSeed)}.md`)
-  const absPath = join(repo, relPath)
-  mkdirSync(dirname(absPath), { recursive: true })
-  const text = String(content ?? '').trim() ? `${String(content).trim()}\n` : `# Spec: ${slugSeed}\n`
-  writeFileSync(absPath, text, 'utf8')
+export function stripSpecMarkers(content) {
+  return String(content ?? '')
+    .split(/\r?\n/)
+    .filter((line) => !/^(?:AGENT_VERDICT:\s*\S+|TEAM_DONE\s+\S+)\s*$/.test(line.trim()))
+    .join('\n')
+    .trim()
+}
+
+export function planApprovedSpec(targetRoot, { slugSeed, content, dateStr = todayUtc() }) {
+  const baseSlug = slugify(slugSeed)
+  let relPath = join('docs', 'specs', `${dateStr}-${baseSlug}.md`)
+  let suffix = 2
+  while (existsSync(join(targetRoot, relPath))) {
+    relPath = join('docs', 'specs', `${dateStr}-${baseSlug}-${suffix}.md`)
+    suffix += 1
+  }
+  const absPath = join(targetRoot, relPath)
+  const cleaned = stripSpecMarkers(content)
+  const text = cleaned ? `${cleaned}\n` : `# Spec: ${slugSeed}\n`
   return {
     specPath: relPath,
     absPath,
     specHash: sha256Text(text),
+    text,
+  }
+}
+
+export function persistApprovedSpec(repo, { slugSeed, content, dateStr = todayUtc() }) {
+  const planned = planApprovedSpec(repo, { slugSeed, content, dateStr })
+  mkdirSync(dirname(planned.absPath), { recursive: true })
+  writeFileSync(planned.absPath, planned.text, 'utf8')
+  return {
+    specPath: planned.specPath,
+    absPath: planned.absPath,
+    specHash: planned.specHash,
   }
 }
 
@@ -80,10 +105,18 @@ export function parseTaskRunArgs(argv) {
     else if (flag === '--spec-only') opts.specOnly = true
     else if (flag === '--auto-merge') opts.autoMerge = true
     else if (flag === '--json') opts.json = true
+    else if (flag === '--resume') {
+      const next = args[0]
+      if (next !== undefined && !next.startsWith('-')) {
+        opts.resume = args.shift()
+      } else {
+        opts.resume = true
+      }
+    }
     else if (
       flag === '--project-root' || flag === '--prompt' || flag === '--spec'
       || flag === '--workflow' || flag === '--mode' || flag === '--token'
-      || flag === '--resume' || flag === '--answer' || flag === '--hop'
+      || flag === '--answer' || flag === '--hop'
       || flag === '--question-hash' || flag === '--outcome' || flag === '--text'
       || flag === '--actor'
     ) {
@@ -150,12 +183,27 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
     const pendingNode = ledgerBefore?.state?.pendingGate?.node_id
     const pendingArtifact = ledgerBefore?.state?.pendingGate?.artifact
 
+    let plannedSpec = null
+    if (pendingNode === 'grill_gate_spec' && opts.outcome === 'approved') {
+      const worktreeDir = join(repo, '.tmux-teams', 'worktrees', opts.answer)
+      const targetRoot = (!opts.specOnly && existsSync(worktreeDir)) ? worktreeDir : repo
+      const draftContent = pendingArtifact && existsSync(pendingArtifact)
+        ? readFileSync(pendingArtifact, 'utf8')
+        : `# Approved Spec (${opts.answer})\n\n${opts.text || 'Approved via grill gate.'}\n`
+      plannedSpec = planApprovedSpec(targetRoot, {
+        slugSeed: opts.prompt || ledgerBefore?.state?.prompt || opts.answer,
+        content: draftContent,
+      })
+    }
+
     const ans = answerAgentGate(repo, {
       tokenId: opts.answer,
       hopIndex: opts.hop,
       questionHash: opts.questionHash,
       outcome: opts.outcome,
       answer: opts.text,
+      specPath: plannedSpec?.specPath ?? null,
+      specHash: plannedSpec?.specHash ?? null,
       actor: opts.actor,
     })
     if (!ans.ok) {
@@ -163,14 +211,14 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
     }
 
     let persistedSpec = null
-    if (pendingNode === 'grill_gate_spec' && opts.outcome === 'approved') {
-      const draftContent = pendingArtifact && existsSync(pendingArtifact)
-        ? readFileSync(pendingArtifact, 'utf8')
-        : `# Approved Spec (${opts.answer})\n\n${opts.text || 'Approved via grill gate.'}\n`
-      persistedSpec = persistApprovedSpec(repo, {
-        slugSeed: opts.prompt || opts.answer,
-        content: draftContent,
-      })
+    if (plannedSpec) {
+      mkdirSync(dirname(plannedSpec.absPath), { recursive: true })
+      writeFileSync(plannedSpec.absPath, plannedSpec.text, 'utf8')
+      persistedSpec = {
+        specPath: plannedSpec.specPath,
+        absPath: plannedSpec.absPath,
+        specHash: plannedSpec.specHash,
+      }
     }
 
     if (opts.specOnly) {
@@ -193,12 +241,12 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
         autoMerge: opts.autoMerge,
         executors,
       })
-      return {
+      return attachNextCommand(repo, {
         ok: resumed.ok,
         exitCode: resumed.ok ? 0 : 1,
         ...resumed,
         ...(persistedSpec ? { spec_path: persistedSpec.specPath, spec_hash: persistedSpec.specHash } : {}),
-      }
+      })
     }
 
     return {
@@ -213,6 +261,9 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
 
   // Resume existing token
   if (opts.resume) {
+    if (opts.resume === true) {
+      return { ok: false, exitCode: 2, code: 'missing_resume_token', reason: '--resume requires a <token_id> unless paired with --answer' }
+    }
     const ledger = readAgentRunLedger(repo, opts.resume)
     if (!ledger.ok || ledger.absent) {
       return { ok: false, exitCode: 1, code: 'unknown_token', reason: ledger.reason || `token ${opts.resume} not found` }
@@ -223,7 +274,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       autoMerge: opts.autoMerge,
       executors,
     })
-    return { ok: res.ok, exitCode: res.ok ? 0 : 1, ...res }
+    return attachNextCommand(repo, { ok: res.ok, exitCode: res.ok ? 0 : 1, ...res })
   }
 
   // New task from --spec or --prompt
@@ -234,11 +285,15 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
   let specPath = null
   let specHash = null
   if (opts.spec) {
-    const absSpec = isAbsolute(opts.spec) ? opts.spec : resolve(repo, opts.spec)
+    const absSpec = isAbsolute(opts.spec) ? resolve(opts.spec) : resolve(repo, opts.spec)
+    const relSpec = relative(repo, absSpec)
+    if (!relSpec || relSpec.startsWith('..') || isAbsolute(relSpec) || relSpec.split(sep)[0] === '..') {
+      return { ok: false, exitCode: 1, code: 'unsafe_spec_path', reason: `spec path must stay inside project root: ${opts.spec}` }
+    }
     if (!existsSync(absSpec)) {
       return { ok: false, exitCode: 1, code: 'spec_not_found', reason: `spec file not found: ${opts.spec}` }
     }
-    specPath = relative(repo, absSpec) || opts.spec
+    specPath = relSpec
     specHash = sha256Text(readFileSync(absSpec, 'utf8'))
   }
 
@@ -252,7 +307,18 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
     autoMerge: opts.autoMerge,
     executors,
   })
-  return { ok: res.ok, exitCode: res.ok ? 0 : 1, ...res }
+  return attachNextCommand(repo, { ok: res.ok, exitCode: res.ok ? 0 : 1, ...res })
+}
+
+function attachNextCommand(repo, result) {
+  if (result?.status !== 'waiting_human' || !result.question_hash) return result
+  const defaultOutcome = Array.isArray(result.outcomes) && result.outcomes.includes('approved')
+    ? 'approved'
+    : (result.outcomes?.[0] ?? 'approved')
+  return {
+    ...result,
+    next_command: `node ${fileURLToPath(import.meta.url)} --project-root ${JSON.stringify(repo)} --answer ${result.token_id} --hop ${result.hop_index} --question-hash ${result.question_hash} --outcome ${defaultOutcome} --text "approved" --resume`,
+  }
 }
 
 const USAGE = [

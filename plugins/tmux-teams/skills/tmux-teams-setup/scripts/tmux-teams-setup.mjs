@@ -1032,6 +1032,7 @@ function parseCliArgs(argv) {
     harness: 'auto',
     force: false,
     reviewGateMode: null,
+    verifyCommand: null,
     help: false,
   }
   while (args.length > 0) {
@@ -1043,7 +1044,7 @@ function parseCliArgs(argv) {
     else if (token === '--with-profile') opts.withProfile = true
     else if (token === '--allow-project-party') opts.allowProjectParty = true
     else if (token === '--force') opts.force = true
-    else if (token === '--project-root' || token === '--profile-out' || token === '--scope' || token === '--roster' || token === '--harness' || token === '--review-gate-mode') {
+    else if (token === '--project-root' || token === '--profile-out' || token === '--scope' || token === '--roster' || token === '--harness' || token === '--review-gate-mode' || token === '--verify-command') {
       const value = args.shift()
       if (typeof value !== 'string' || !value || value.startsWith('-')) return { error: `missing value for ${token}` }
       if (token === '--project-root') opts.projectRoot = value
@@ -1051,7 +1052,8 @@ function parseCliArgs(argv) {
       else if (token === '--scope') opts.scope = value
       else if (token === '--roster') opts.roster = value
       else if (token === '--harness') opts.harness = value
-      else opts.reviewGateMode = value
+      else if (token === '--review-gate-mode') opts.reviewGateMode = value
+      else opts.verifyCommand = value.trim().split(/\s+/).filter(Boolean)
     } else {
       return { error: `unknown option: ${token}` }
     }
@@ -1196,6 +1198,8 @@ export function main(argv, {
           force: parsed.force,
           probeLanes,
           reviewGateMode: parsed.reviewGateMode,
+          verifyCommand: parsed.verifyCommand,
+          env,
         })
         out(parsed.json ? JSON.stringify(workflow, null, 2) : `setup-workflow (${dryRun ? 'dry-run' : 'applied'}): action=${workflow.action} needsConfig=${workflow.needsConfig}`)
         return 0
@@ -1224,6 +1228,8 @@ export function main(argv, {
         force: parsed.force,
         probeLanes,
         reviewGateMode: parsed.reviewGateMode,
+        verifyCommand: parsed.verifyCommand,
+        env,
       })
       const bundle = { ok: true, dryRun, check: report, agents, workflow }
       out(parsed.json ? JSON.stringify(bundle, null, 2) : [

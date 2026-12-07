@@ -5,13 +5,14 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync,
+  copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, parse, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { pluginReadiness } from '../../party-mode/scripts/lane-readiness.mjs'
+import { readinessReport } from '../../party-mode/scripts/lane-readiness.mjs'
+import { REVIEW_PROFILES } from '../../party-mode/scripts/review-profiles.mjs'
 import {
   AGENT_WORKFLOW_FILE,
   buildDefaultAgentWorkflow,
@@ -150,7 +151,10 @@ export function renderAgentForHarness(agent, harness, { templateVersion = 1 } = 
       ...agent.skills.map((s) => `  - ${s}`),
       '---',
     ].join('\n')
-    const body = `# ${agent.title} (${agent.name})\n\n${agent.instructions}\n`
+    const advisory = isWrite
+      ? ''
+      : '\n> Advisory read-only: Bash is retained for read-only inspection; automated workflow loops enforce tree-mutation guards.\n'
+    const body = `# ${agent.title} (${agent.name})\n${advisory}\n${agent.instructions}\n`
     const unmarkered = `${frontmatter}\n\n${body}`
     const bodyHash = sha256Lf(unmarkered)
     const marker = `<!-- managed-by: tmux-teams-setup; template_version: ${templateVersion}; body_sha256: ${bodyHash} -->`
@@ -175,7 +179,10 @@ export function renderAgentForHarness(agent, harness, { templateVersion = 1 } = 
       ...agent.skills.map((s) => `  - ${s}`),
       '---',
     ].join('\n')
-    const body = `# ${agent.title} (${agent.name})\n\n${agent.instructions}\n`
+    const advisory = isWrite
+      ? ''
+      : '\n> Advisory read-only: Bash is retained for read-only inspection; automated workflow loops enforce tree-mutation guards.\n'
+    const body = `# ${agent.title} (${agent.name})\n${advisory}\n${agent.instructions}\n`
     const unmarkered = `${frontmatter}\n\n${body}`
     const bodyHash = sha256Lf(unmarkered)
     const marker = `<!-- managed-by: tmux-teams-setup; template_version: ${templateVersion}; body_sha256: ${bodyHash} -->`
@@ -197,7 +204,10 @@ export function renderAgentForHarness(agent, harness, { templateVersion = 1 } = 
       '  bash: true',
       '---',
     ].join('\n')
-    const body = `# ${agent.title} (${agent.name})\n\n${agent.instructions}\n`
+    const advisory = isWrite
+      ? ''
+      : '\n> Advisory read-only: `write`/`edit` are disabled and `bash` is retained for read-only inspection; automated workflow loops enforce tree-mutation guards.\n'
+    const body = `# ${agent.title} (${agent.name})\n${advisory}\n${agent.instructions}\n`
     const unmarkered = `${frontmatter}\n\n${body}`
     const bodyHash = sha256Lf(unmarkered)
     const marker = `<!-- managed-by: tmux-teams-setup; template_version: ${templateVersion}; body_sha256: ${bodyHash} -->`
@@ -209,11 +219,14 @@ export function renderAgentForHarness(agent, harness, { templateVersion = 1 } = 
   }
 
   if (harness === 'codex') {
-    const bodyLines = [
+    const fields = [
+      `name = ${tomlBasicString(agent.id)}`,
       `description = ${tomlBasicString(agent.description)}`,
+      ...(isWrite ? [] : ['sandbox_mode = "read-only"']),
       `developer_instructions = ${tomlMultilineString(`# ${agent.title} (${agent.name})\n\n${agent.instructions}`)}`,
       '',
-    ].join('\n')
+    ]
+    const bodyLines = fields.join('\n')
     const bodyHash = sha256Lf(bodyLines)
     const marker = `# managed-by: tmux-teams-setup; template_version: ${templateVersion}; body_sha256: ${bodyHash}`
     return {
@@ -270,6 +283,35 @@ export function inspectManagedFile(diskContent, format) {
   }
 }
 
+function lstatSafe(targetPath) {
+  try {
+    return lstatSync(targetPath)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+function hasSymlinkInChain(targetPath, baseRoot) {
+  const absTarget = resolve(targetPath)
+  const absBase = resolve(baseRoot)
+  if (absTarget.startsWith(absBase + sep)) {
+    const relSegments = absTarget.slice(absBase.length + 1).split(sep).filter(Boolean)
+    let cur = absBase
+    for (const seg of relSegments) {
+      cur = join(cur, seg)
+      const st = lstatSafe(cur)
+      if (st?.isSymbolicLink()) return cur
+    }
+    return null
+  }
+  for (const probe of [dirname(absTarget), absTarget]) {
+    const st = lstatSafe(probe)
+    if (st?.isSymbolicLink()) return probe
+  }
+  return null
+}
+
 export function generateSubagents({
   projectRoot,
   scope = 'project',
@@ -311,9 +353,16 @@ export function generateSubagents({
       const rendered = renderAgentForHarness(agent, harness, { templateVersion })
       let action = 'create'
 
-      if (existsSync(targetPath)) {
-        if (lstatSync(targetPath).isSymbolicLink()) {
-          actions.push({ harness, agent: agent.id, path: targetPath, action: 'skip_symlink' })
+      const symlinkAt = hasSymlinkInChain(targetPath, projectRoot)
+      if (symlinkAt) {
+        actions.push({ harness, agent: agent.id, path: targetPath, action: 'skip_symlink', symlink: symlinkAt })
+        continue
+      }
+
+      const targetStat = lstatSafe(targetPath)
+      if (targetStat) {
+        if (!targetStat.isFile()) {
+          actions.push({ harness, agent: agent.id, path: targetPath, action: 'skip_non_file' })
           continue
         }
         const existing = readFileSync(targetPath, 'utf8')
@@ -349,22 +398,49 @@ export function generateSubagents({
   }
 }
 
+function detectVerifyCommand(projectRoot, explicitCommand) {
+  if (Array.isArray(explicitCommand) && explicitCommand.length > 0) {
+    return { command: explicitCommand, detected: true, note: null }
+  }
+  const pkgPath = join(projectRoot, 'package.json')
+  try {
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+    const testScript = pkg?.scripts?.test
+    if (typeof testScript === 'string' && testScript.trim() && !/no test specified/i.test(testScript)) {
+      return { command: ['npm', 'test'], detected: true, note: null }
+    }
+  } catch {
+    // No readable package.json
+  }
+  return {
+    command: ['node', '--test'],
+    detected: false,
+    note: 'verify.command defaulted to `node --test`; confirm or customize verify.command in .tmux-teams/workflow.json for your project.',
+  }
+}
+
 export function generateDefaultWorkflow({
   projectRoot,
   dryRun = true,
   force = false,
   probeLanes = null,
   reviewGateMode = null,
-  verifyCommand = ['node', '--test'],
+  verifyCommand = null,
+  env = process.env,
 } = {}) {
   const dir = join(projectRoot, '.tmux-teams')
   const workflowPath = join(dir, AGENT_WORKFLOW_FILE)
   const teamGraphPath = join(dir, WORKFLOW_GRAPH_FILE)
 
+  const symlinkAt = hasSymlinkInChain(workflowPath, projectRoot)
+  if (symlinkAt) {
+    throw new Error(`refusing symlink path component while generating workflow.json: ${symlinkAt}`)
+  }
+
   // Never touch existing graph.json (team mode)
   const hasTeamGraph = existsSync(teamGraphPath)
 
-  const readiness = probeLanes ? probeLanes() : pluginReadiness()
+  const readiness = probeLanes ? probeLanes() : readinessReport(REVIEW_PROFILES, env)
   const byLane = new Map((readiness?.lanes ?? []).map((l) => [l.lane, l]))
   const claudeReady = byLane.get('claude')?.available === true
   const codexReady = byLane.get('codex')?.available === true
@@ -425,8 +501,11 @@ export function generateDefaultWorkflow({
     notes.push(reviewGateHint)
   }
 
+  const detectedVerify = detectVerifyCommand(projectRoot, verifyCommand)
+  if (detectedVerify.note) notes.push(detectedVerify.note)
+
   const projectId = basename(resolve(projectRoot)).replace(/[^A-Za-z0-9_.:-]/g, '_') || 'project'
-  const workflowObj = buildDefaultAgentWorkflow({ projectId, agents, verifyCommand })
+  const workflowObj = buildDefaultAgentWorkflow({ projectId, agents, verifyCommand: detectedVerify.command })
   const validation = validateAgentWorkflow(workflowObj)
   if (!validation.ok) {
     throw new Error(`internal error: generated workflow failed validation: ${validation.reason}`)
@@ -434,7 +513,7 @@ export function generateDefaultWorkflow({
 
   let action = 'create'
   let backupPath = null
-  if (existsSync(workflowPath)) {
+  if (lstatSafe(workflowPath)) {
     if (!force) {
       action = 'skip_existing'
     } else {
@@ -445,7 +524,7 @@ export function generateDefaultWorkflow({
 
   if (!dryRun && (action === 'create' || action === 'overwrite_forced')) {
     mkdirSync(dir, { recursive: true })
-    if (backupPath && existsSync(workflowPath)) {
+    if (backupPath && lstatSafe(workflowPath)) {
       copyFileSync(workflowPath, backupPath)
     }
     writeFileSync(workflowPath, `${JSON.stringify(workflowObj, null, 2)}\n`, 'utf8')

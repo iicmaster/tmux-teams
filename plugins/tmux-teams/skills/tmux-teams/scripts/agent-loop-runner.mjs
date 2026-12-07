@@ -6,18 +6,20 @@
 import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync,
+  appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync,
   readdirSync, realpathSync, unlinkSync, writeFileSync,
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { OPENCODE_PACKAGE_SPEC } from '../../party-mode/scripts/review-profiles.mjs'
 import { readAgentWorkflow } from './agent-workflow.mjs'
 import { AGENT_ID_RE } from './workflow-graph.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ACP_DISPATCH_SCRIPT = join(HERE, 'acp-dispatch.mjs')
 const REVIEW_GATE_SCRIPT = join(HERE, '..', '..', 'party-mode', 'scripts', 'review-gate.mjs')
+const ROSTER_PATH = join(HERE, '..', '..', '..', 'templates', 'agents', 'bmad-roster.json')
 
 export const AGENT_RUN_SCHEMA = 'tmux-teams.agent-run-event'
 export const AGENT_RUN_VERSION = 1
@@ -227,12 +229,14 @@ export function readAgentRunLedger(repo, tokenId) {
   let blockReason = null
   let specPath = null
   let specHash = null
+  let prompt = ''
   let lastAnswered = null
 
   for (const ev of events) {
     if (ev.workflow_id) workflowId = ev.workflow_id
     if (ev.spec_path) specPath = ev.spec_path
     if (ev.spec_hash) specHash = ev.spec_hash
+    if (ev.prompt && ev.event === 'started') prompt = ev.prompt
 
     if (ev.event === 'started') {
       currentNode = ev.node_id
@@ -333,6 +337,7 @@ export function readAgentRunLedger(repo, tokenId) {
       blockReason,
       specPath,
       specHash,
+      prompt,
       lastAnswered,
     },
     reason: null,
@@ -344,12 +349,24 @@ function isGitRepo(dir) {
   return res.status === 0 && res.stdout.trim() === 'true'
 }
 
-function captureTreeDigest(workdir) {
+export function captureTreeDigest(workdir) {
   if (!isGitRepo(workdir)) return 'non-git'
   const headRes = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: workdir, encoding: 'utf8' })
-  const statusRes = spawnSync('git', ['status', '--porcelain'], { cwd: workdir, encoding: 'utf8' })
-  const diffRes = spawnSync('git', ['diff'], { cwd: workdir, encoding: 'utf8' })
-  const cachedRes = spawnSync('git', ['diff', '--cached'], { cwd: workdir, encoding: 'utf8' })
+  const statusRes = spawnSync(
+    'git',
+    ['status', '--porcelain', '--', '.', ':!.tmux-teams', ':!.mailbox-out'],
+    { cwd: workdir, encoding: 'utf8' },
+  )
+  const diffRes = spawnSync(
+    'git',
+    ['diff', '--', '.', ':!.tmux-teams', ':!.mailbox-out'],
+    { cwd: workdir, encoding: 'utf8' },
+  )
+  const cachedRes = spawnSync(
+    'git',
+    ['diff', '--cached', '--', '.', ':!.tmux-teams', ':!.mailbox-out'],
+    { cwd: workdir, encoding: 'utf8' },
+  )
   return sha256Text(`${headRes.stdout}\0${statusRes.stdout}\0${diffRes.stdout}\0${cachedRes.stdout}`)
 }
 
@@ -400,49 +417,91 @@ export function inspectWorktreeDelivery(repo, tokenId) {
 export function mergeTokenWorktree(repo, tokenId, { autoMerge = false } = {}) {
   const info = inspectWorktreeDelivery(repo, tokenId)
   if (!info.isGit) return { ok: true, merged: false, isGit: false, reason: 'not a git repository' }
-  if (info.main_dirty) {
-    return {
-      ok: false,
-      code: 'main_tree_dirty',
-      merged: false,
-      branch: info.branch,
-      diff_stat: info.diff_stat,
-      reason: 'main working tree has uncommitted changes — refusing automatic merge to protect user work',
-    }
-  }
   if (!existsSync(info.worktree_dir)) {
+    if (autoMerge && info.main_dirty) {
+      return {
+        ok: false,
+        code: 'main_tree_dirty',
+        merged: false,
+        branch: info.branch,
+        diff_stat: info.diff_stat,
+        reason: 'main working tree has uncommitted changes — refusing automatic merge to protect user work',
+      }
+    }
     return { ok: true, merged: false, branch: info.branch, reason: 'no isolated worktree created' }
   }
-  // Auto-commit pending tracked/untracked work in isolated token worktree before evaluating merge
-  const wtStatus = spawnSync('git', ['status', '--porcelain'], { cwd: info.worktree_dir, encoding: 'utf8' })
+  // Auto-commit pending non-runtime changes inside the isolated token worktree
+  const wtStatus = spawnSync(
+    'git',
+    ['status', '--porcelain', '--', '.', ':!.tmux-teams', ':!.mailbox-out'],
+    { cwd: info.worktree_dir, encoding: 'utf8' },
+  )
   if (wtStatus.stdout.trim().length > 0) {
-    spawnSync('git', ['add', '-A'], { cwd: info.worktree_dir, encoding: 'utf8' })
-    spawnSync('git', ['commit', '-m', `chore(tmux-teams): token ${tokenId} delivery`], {
-      cwd: info.worktree_dir,
-      encoding: 'utf8',
-    })
+    const addRes = spawnSync(
+      'git',
+      ['add', '--', '.', ':!.tmux-teams', ':!.mailbox-out'],
+      { cwd: info.worktree_dir, encoding: 'utf8' },
+    )
+    if (addRes.status !== 0) {
+      return {
+        ok: false,
+        code: 'worktree_stage_failed',
+        merged: false,
+        branch: info.branch,
+        reason: `git add in worktree failed: ${addRes.stderr.trim()}`,
+      }
+    }
+    const diffCached = spawnSync('git', ['diff', '--cached', '--quiet'], { cwd: info.worktree_dir })
+    if (diffCached.status === 1) {
+      const commitRes = spawnSync(
+        'git',
+        ['commit', '-m', `chore(tmux-teams): token ${tokenId} delivery`],
+        { cwd: info.worktree_dir, encoding: 'utf8' },
+      )
+      if (commitRes.status !== 0) {
+        return {
+          ok: false,
+          code: 'worktree_commit_failed',
+          merged: false,
+          branch: info.branch,
+          reason: `git commit in worktree failed: ${commitRes.stderr.trim() || commitRes.stdout.trim()}`,
+        }
+      }
+    }
   }
+  const postInfo = inspectWorktreeDelivery(repo, tokenId)
   if (!autoMerge) {
     return {
       ok: true,
       merged: false,
-      ready_to_merge: true,
-      branch: info.branch,
-      worktree_dir: info.worktree_dir,
-      diff_stat: info.diff_stat,
+      ready_to_merge: !postInfo.main_dirty,
+      main_dirty: postInfo.main_dirty,
+      branch: postInfo.branch,
+      worktree_dir: postInfo.worktree_dir,
+      diff_stat: postInfo.diff_stat,
     }
   }
-  const mergeRes = spawnSync('git', ['merge', '--no-ff', '--no-edit', info.branch], { cwd: repo, encoding: 'utf8' })
+  if (postInfo.main_dirty) {
+    return {
+      ok: false,
+      code: 'main_tree_dirty',
+      merged: false,
+      branch: postInfo.branch,
+      diff_stat: postInfo.diff_stat,
+      reason: 'main working tree has uncommitted changes — refusing automatic merge to protect user work',
+    }
+  }
+  const mergeRes = spawnSync('git', ['merge', '--no-ff', '--no-edit', postInfo.branch], { cwd: repo, encoding: 'utf8' })
   if (mergeRes.status !== 0) {
     return {
       ok: false,
       code: 'merge_conflict',
       merged: false,
-      branch: info.branch,
+      branch: postInfo.branch,
       reason: `git merge failed: ${mergeRes.stderr.trim()}`,
     }
   }
-  return { ok: true, merged: true, branch: info.branch, worktree_dir: info.worktree_dir, diff_stat: info.diff_stat }
+  return { ok: true, merged: true, branch: postInfo.branch, worktree_dir: postInfo.worktree_dir, diff_stat: postInfo.diff_stat }
 }
 
 export function parseAgentOutboxVerdict(outboxText) {
@@ -468,13 +527,27 @@ function defaultExecAgent({ agentId, agentSpec, workdir, outboxPath, briefText, 
   const briefFile = `${outboxPath}.brief.md`
   writeFileSync(briefFile, briefText, 'utf8')
 
+  const isReadOnly = agentSpec.execution_mode === 'read-only' || agentSpec.execution_mode === 'plan'
   const env = {
     ...process.env,
-    INITIAL_AGENT_MODE: agentSpec.execution_mode === 'write' ? 'agent-full-access' : 'read-only',
+    INITIAL_AGENT_MODE: isReadOnly ? 'read-only' : 'agent-full-access',
+    ACP_PERMISSIONS: isReadOnly ? 'deny' : 'approve',
     ACP_SESSION_RECEIPT_REQUIRED: '1',
     ACP_SESSION_OPERATION: 'new',
-    ACP_MODEL: agentSpec.model,
-    ACP_EXPECT_MODEL: agentSpec.adapter === 'claude' && agentSpec.model.startsWith('claude-opus') ? 'opus' : agentSpec.model,
+  }
+
+  let adapterArg = agentSpec.adapter
+  if (agentSpec.adapter === 'opencode') {
+    const qualified = agentSpec.model.includes('/') ? agentSpec.model : `opencode/${agentSpec.model}`
+    env.ACP_CMD = `npx -y ${OPENCODE_PACKAGE_SPEC} acp`
+    env.ACP_MODEL = qualified
+    env.ACP_EXPECT_MODEL = qualified
+    adapterArg = 'claude'
+  } else {
+    env.ACP_MODEL = agentSpec.model
+    env.ACP_EXPECT_MODEL = agentSpec.adapter === 'claude' && agentSpec.model.startsWith('claude-opus')
+      ? 'opus'
+      : agentSpec.model
   }
   if (agentSpec.reasoning_effort && agentSpec.adapter !== 'agy') {
     env.ACP_REASONING_EFFORT = agentSpec.reasoning_effort
@@ -483,10 +556,11 @@ function defaultExecAgent({ agentId, agentSpec, workdir, outboxPath, briefText, 
 
   const dispatchRes = spawnSync(
     process.execPath,
-    [ACP_DISPATCH_SCRIPT, agentSpec.adapter, workdir, taskId, briefFile, String(stallSec)],
+    [ACP_DISPATCH_SCRIPT, adapterArg, workdir, taskId, briefFile, String(stallSec)],
     { cwd: workdir, env, encoding: 'utf8' },
   )
-  if (dispatchRes.status !== 0) {
+  // Exit 0 = booted & matched; Exit 1 = still booting after 120s (process stays detached and wait polls it)
+  if (dispatchRes.status !== 0 && dispatchRes.status !== 1) {
     const errText = `${dispatchRes.stdout}\n${dispatchRes.stderr}`
     return {
       ok: false,
@@ -496,12 +570,22 @@ function defaultExecAgent({ agentId, agentSpec, workdir, outboxPath, briefText, 
       outbox_text: null,
     }
   }
-  const waitRes = spawnSync(process.execPath, [ACP_DISPATCH_SCRIPT, 'wait', workdir, taskId, String(stallSec)], {
+  const waitSec = Math.max(stallSec, 3600)
+  const waitRes = spawnSync(process.execPath, [ACP_DISPATCH_SCRIPT, 'wait', workdir, taskId, String(waitSec)], {
     cwd: workdir,
     env,
     encoding: 'utf8',
   })
   const flatOutbox = join(workdir, '.mailbox-out', taskId)
+  if (waitRes.status === 1) {
+    return {
+      ok: false,
+      error_code: 'still_running',
+      reason: `acp lane ${taskId} still running after wait (${waitSec}s); check acp-dispatch status`,
+      receipt_identity: null,
+      outbox_text: null,
+    }
+  }
   if (waitRes.status !== 0 || !existsSync(flatOutbox)) {
     return {
       ok: false,
@@ -511,52 +595,61 @@ function defaultExecAgent({ agentId, agentSpec, workdir, outboxPath, briefText, 
       outbox_text: null,
     }
   }
+  const idMatch = waitRes.stdout.match(/effective_identity:\s*(.+)/)
+  const observedIdentity = idMatch ? idMatch[1].trim() : ''
+  if (!observedIdentity || !/\(matched\)/i.test(observedIdentity)) {
+    return {
+      ok: false,
+      error_code: 'identity_mismatch',
+      reason: `unverified ACP receipt identity: ${observedIdentity || 'missing'}`,
+      receipt_identity: observedIdentity || null,
+      outbox_text: null,
+    }
+  }
   const text = readFileSync(flatOutbox, 'utf8')
   writeFileSync(outboxPath, text, 'utf8')
-  const idMatch = waitRes.stdout.match(/effective_identity:\s*(.+)/)
   return {
     ok: true,
     outbox_text: text,
     verdict: parseAgentOutboxVerdict(text),
-    receipt_identity: idMatch ? idMatch[1].trim() : `${agentSpec.model} (matched)`,
+    receipt_identity: observedIdentity,
     summary: text.slice(0, 400),
   }
 }
 
-function defaultExecReviewGate({ repo, workdir, kind, packetPath }) {
-  const realGate = realpathSync(REVIEW_GATE_SCRIPT)
-  const targetRepo = resolve(workdir || repo)
-  const res = spawnSync(process.execPath, [realGate, packetPath, targetRepo], {
-    cwd: repo,
-    env: process.env,
-    encoding: 'utf8',
-  })
+export function parseReviewGateReport(stdout, stderr, exitStatus, kind) {
   let report = null
   try {
-    report = JSON.parse(res.stdout)
+    report = JSON.parse(stdout)
   } catch {
     report = null
   }
-  if (res.status !== 0 || !report || report.ok === false) {
-    const findings = report?.findings ?? report?.blockingFindings ?? []
-    return {
-      outcome: findings.length > 0 ? 'blocking' : 'blocked',
-      report,
-      findings,
-      failure_digest: sha256Text(res.stdout || res.stderr || `${kind}:blocked`),
-      summary: `review_gate ${kind} blocked (exit ${res.status})`,
-    }
-  }
-  const blockingFindings = (report.reviews ?? []).flatMap((r) =>
-    (r.findings ?? []).filter((f) => String(f.severity || '').toLowerCase() === 'blocking'),
-  )
-  if (blockingFindings.length > 0) {
+  const mustFix = Array.isArray(report?.synthesis?.mustFix) ? report.synthesis.mustFix : []
+  const reviewFindings = (report?.reviews ?? []).flatMap((r) => {
+    const list = r?.review?.findings ?? r?.findings ?? []
+    return Array.isArray(list)
+      ? list.filter((f) => f?.blocking === true || String(f?.severity || '').toLowerCase() === 'blocking')
+      : []
+  })
+  const legacyFindings = report?.findings ?? report?.blockingFindings ?? []
+  const allBlockers = [...mustFix, ...reviewFindings, ...legacyFindings]
+
+  if (report?.synthesis?.verdict === 'OBJECTIONS' || allBlockers.length > 0) {
     return {
       outcome: 'blocking',
       report,
-      findings: blockingFindings,
-      failure_digest: sha256Text(JSON.stringify(blockingFindings)),
-      summary: `${blockingFindings.length} blocking finding(s) raised (fail-closed union)`,
+      findings: allBlockers,
+      failure_digest: sha256Text(JSON.stringify(allBlockers)),
+      summary: `review_gate ${kind}: ${allBlockers.length} blocking objection(s) raised`,
+    }
+  }
+  if (exitStatus !== 0 || !report || report.ok === false) {
+    return {
+      outcome: 'blocked',
+      report,
+      findings: [],
+      failure_digest: sha256Text(stdout || stderr || `${kind}:blocked`),
+      summary: `review_gate ${kind} blocked (exit ${exitStatus})`,
     }
   }
   return {
@@ -568,25 +661,48 @@ function defaultExecReviewGate({ repo, workdir, kind, packetPath }) {
   }
 }
 
-function buildBrief({ tokenId, workflowId, hopIndex, nodeId, node, specPath, specHash, outboxPath, artifacts, prompt }) {
+function defaultExecReviewGate({ repo, workdir, kind, packetPath }) {
+  const realGate = realpathSync(REVIEW_GATE_SCRIPT)
+  const targetRepo = resolve(workdir || repo)
+  const res = spawnSync(process.execPath, [realGate, packetPath, targetRepo], {
+    cwd: repo,
+    env: process.env,
+    encoding: 'utf8',
+  })
+  return parseReviewGateReport(res.stdout ?? '', res.stderr ?? '', res.status ?? 1, kind)
+}
+
+function loadRolePersona(roleId) {
+  if (!roleId) return null
+  try {
+    const raw = JSON.parse(readFileSync(ROSTER_PATH, 'utf8'))
+    return (raw?.agents ?? []).find((a) => a.id === roleId || a.agy_slug === roleId) ?? null
+  } catch {
+    return null
+  }
+}
+
+function buildBrief({ tokenId, workflowId, hopIndex, nodeId, node, agentSpec, specPath, specHash, artifacts, prompt }) {
   const recent = artifacts.slice(-6)
+  const persona = loadRolePersona(agentSpec?.role)
   return [
     `# Agent Task Hop`,
     `- token_id: ${tokenId}`,
     `- workflow_id: ${workflowId}`,
     `- hop_index: ${hopIndex}`,
     `- node_id: ${nodeId}`,
+    persona ? `- persona: ${persona.title} (${persona.name})` : '',
     `- role_outputs: ${(node.outputs ?? []).join(', ') || 'none'}`,
     `- expected_outcomes: ${node.outcomes.join(', ')}`,
     `- spec_path: ${specPath ?? 'none'}`,
     `- spec_hash: ${specHash ?? 'none'}`,
-    `- outbox_path: ${outboxPath}`,
+    persona ? `\n## Role Instructions\n${persona.instructions}` : '',
     prompt ? `\n## Operator Request\n${prompt}` : '',
     `\n## Context Handoff Manifest (Recent Hops)`,
     recent.length === 0
       ? '- (entry hop — no prior artifacts)'
       : recent.map((a) => `- hop ${a.hop_index} [${a.node_id}] -> ${a.verdict} (${a.verdict_source}) outbox=${a.outbox_path ?? 'none'} summary=${JSON.stringify(a.summary ?? '')}`).join('\n'),
-    `\nEnd your outbox with exact line: AGENT_VERDICT: <one of: ${node.outcomes.join(' | ')}>`,
+    `\nIn your outbox, include a line \`AGENT_VERDICT: <one of: ${node.outcomes.join(' | ')}>\` immediately BEFORE the final \`TEAM_DONE <task-id>\` line.`,
   ].filter(Boolean).join('\n')
 }
 
@@ -596,6 +712,8 @@ export function answerAgentGate(repo, {
   questionHash,
   outcome,
   answer,
+  specPath = null,
+  specHash = null,
   actor = 'human:operator',
 } = {}) {
   assertSafeTokenId(tokenId)
@@ -675,6 +793,8 @@ export function answerAgentGate(repo, {
       revisit_count: nextRevisits,
       question_hash: gate.question_hash,
       answer_hash: answerHash,
+      spec_path: specPath ?? undefined,
+      spec_hash: specHash ?? undefined,
       actor,
       summary: String(answer ?? '').slice(0, 400),
     })
@@ -714,7 +834,10 @@ export async function runAgentWorkflow(repo, {
   const execCommand = executors.execCommand ?? defaultExecCommand
   const execAgent = executors.execAgent ?? defaultExecAgent
   const execReviewGate = executors.execReviewGate ?? defaultExecReviewGate
-  const onSpecPresence = executors.checkSpecPresence ?? (({ specPath: sp, specHash: sh }) => Boolean(sp && sh))
+  const onSpecPresence = executors.checkSpecPresence ?? (({ repo: r, workdir: wd, specPath: sp, specHash: sh }) => {
+    if (!sp || !sh) return false
+    return existsSync(join(wd || r, sp)) || existsSync(join(r, sp))
+  })
   const buildQuestion = executors.buildGateQuestion ?? (({ nodeId, node, artifacts }) => ({
     prompt: `Human decision required at ${nodeId} (${node.kind}): choose one of [${node.outcomes.join(', ')}]`,
     artifact: artifacts.at(-1)?.outbox_path ?? null,
@@ -735,6 +858,7 @@ export async function runAgentWorkflow(repo, {
         event: 'started',
         spec_path: specPath,
         spec_hash: specHash,
+        prompt: prompt || null,
         actor: 'runner',
       })
       ledger = readAgentRunLedger(repo, tokenId)
@@ -753,6 +877,7 @@ export async function runAgentWorkflow(repo, {
 
     const effectiveSpecPath = specPath ?? state.specPath
     const effectiveSpecHash = specHash ?? state.specHash
+    const effectivePrompt = prompt || state.prompt || ''
 
     let workdir = repo
     let worktreeInfo = { ok: true, isGit: false, workdir: repo, branch: null }
@@ -774,6 +899,15 @@ export async function runAgentWorkflow(repo, {
         return { ok: false, status: 'blocked', code: 'worktree_failed', reason: worktreeInfo.reason }
       }
       workdir = worktreeInfo.workdir
+      // Sync untracked/newly approved spec into isolated worktree so plan/dev agents can read it
+      if (effectiveSpecPath && workdir !== repo) {
+        const srcSpec = join(repo, effectiveSpecPath)
+        const dstSpec = join(workdir, effectiveSpecPath)
+        if (existsSync(srcSpec) && !existsSync(dstSpec)) {
+          mkdirSync(dirname(dstSpec), { recursive: true })
+          copyFileSync(srcSpec, dstSpec)
+        }
+      }
     }
 
     const limits = wfRes.value.limits
@@ -896,7 +1030,7 @@ export async function runAgentWorkflow(repo, {
 
       if (node.type === 'gate') {
         verdictSource = 'runner_check'
-        const hasSpec = onSpecPresence({ repo, specPath: effectiveSpecPath, specHash: effectiveSpecHash })
+        const hasSpec = onSpecPresence({ repo, workdir, specPath: effectiveSpecPath, specHash: effectiveSpecHash })
         outcome = hasSpec ? 'spec_exists' : 'missing_spec'
         summary = `spec_presence=${outcome}`
       } else if (node.type === 'command') {
@@ -915,10 +1049,28 @@ export async function runAgentWorkflow(repo, {
         outboxPath = hopOutboxPath(repo, tokenId, state.hopIndex, nodeId)
         mkdirSync(dirname(outboxPath), { recursive: true })
         const packetPath = `${outboxPath}.packet.json`
+        const primaryCandidate = Object.values(wfRes.value.agents)
+          .find((a) => a.adapter !== 'agy')?.model ?? 'claude-opus-5-5'
+        const specText = effectiveSpecPath && existsSync(join(workdir, effectiveSpecPath))
+          ? readFileSync(join(workdir, effectiveSpecPath), 'utf8').slice(0, 8192)
+          : null
+        const recentOutboxes = state.artifacts.slice(-3).map((a) => ({
+          hop_index: a.hop_index,
+          node_id: a.node_id,
+          verdict: a.verdict,
+          content: a.outbox_path && existsSync(a.outbox_path)
+            ? readFileSync(a.outbox_path, 'utf8').slice(0, 6144)
+            : a.summary,
+        }))
+        const diffExcerpt = node.kind === 'completion_review' && isGitRepo(workdir)
+          ? spawnSync('git', ['diff', 'HEAD', '--', '.', ':!.tmux-teams', ':!.mailbox-out'], { cwd: workdir, encoding: 'utf8' }).stdout.slice(0, 10240)
+          : null
         writeFileSync(packetPath, JSON.stringify({
-          primary: wfRes.value.agents.architect?.model ?? 'claude-opus-5-5',
-          objective: `${workflowId} ${node.kind} for ${tokenId}`,
-          artifacts: state.artifacts.slice(-4),
+          primary: primaryCandidate,
+          objective: `${workflowId} ${node.kind} for ${tokenId}: ${effectivePrompt || effectiveSpecPath || 'review task'}`,
+          spec: specText,
+          recent_artifacts: recentOutboxes,
+          diff_excerpt: diffExcerpt,
         }, null, 2), 'utf8')
         const revRes = await execReviewGate({ repo, workdir, kind: node.kind, packetPath, tokenId, hopIndex: state.hopIndex })
         outcome = revRes.outcome
@@ -938,11 +1090,11 @@ export async function runAgentWorkflow(repo, {
           hopIndex: state.hopIndex,
           nodeId,
           node,
+          agentSpec,
           specPath: effectiveSpecPath,
           specHash: effectiveSpecHash,
-          outboxPath,
           artifacts: state.artifacts,
-          prompt,
+          prompt: effectivePrompt,
         })
         const agentRes = await execAgent({
           agentId: node.agent,
@@ -977,8 +1129,8 @@ export async function runAgentWorkflow(repo, {
           return { ok: false, status: 'blocked', code: reason, token_id: tokenId, reason: agentRes.reason ?? reason }
         }
 
-        if (agentSpec.execution_mode === 'read-only' && producedTreeSha !== baseTreeSha) {
-          const reason = `read-only agent ${node.agent} mutated repository tree (${baseTreeSha} -> ${producedTreeSha})`
+        if ((agentSpec.execution_mode === 'read-only' || agentSpec.execution_mode === 'plan') && producedTreeSha !== baseTreeSha) {
+          const reason = `${agentSpec.execution_mode} agent ${node.agent} mutated repository tree (${baseTreeSha} -> ${producedTreeSha})`
           appendAgentRunEvent(repo, tokenId, {
             run_id: runId,
             workflow_id: workflowId,
@@ -1017,7 +1169,23 @@ export async function runAgentWorkflow(repo, {
         mkdirSync(dirname(outboxPath), { recursive: true })
         if (!existsSync(outboxPath)) writeFileSync(outboxPath, outboxText, 'utf8')
         outboxHash = sha256Text(outboxText)
-        receiptIdentity = agentRes.receipt_identity ?? agentSpec.model
+        receiptIdentity = agentRes.receipt_identity ?? null
+        if (!receiptIdentity) {
+          appendAgentRunEvent(repo, tokenId, {
+            run_id: runId,
+            workflow_id: workflowId,
+            hop_index: state.hopIndex,
+            node_id: nodeId,
+            node_type: 'agent',
+            event: 'blocked',
+            verdict: 'identity_mismatch',
+            verdict_source: 'agent_outbox',
+            outbox_path: outboxPath,
+            outbox_hash: outboxHash,
+            reason: 'missing verified ACP receipt_identity',
+          })
+          return { ok: false, status: 'blocked', code: 'identity_mismatch', token_id: tokenId, reason: 'missing verified ACP receipt_identity' }
+        }
         outcome = agentRes.verdict ?? parseAgentOutboxVerdict(outboxText)
         summary = agentRes.summary ?? outboxText.slice(0, 400)
       }

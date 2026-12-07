@@ -5,7 +5,8 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import {
   AGENT_WORKFLOW_FILE,
@@ -17,7 +18,9 @@ import {
   validateAgentWorkflow,
 } from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-workflow.mjs'
 
-const SCRIPT_PATH = resolve('plugins/tmux-teams/skills/tmux-teams/scripts/agent-workflow.mjs')
+const SCRIPT_PATH = fileURLToPath(
+  new URL('../plugins/tmux-teams/skills/tmux-teams/scripts/agent-workflow.mjs', import.meta.url),
+)
 
 function clone(obj) {
   return JSON.parse(JSON.stringify(obj))

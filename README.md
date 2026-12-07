@@ -18,26 +18,30 @@ release: [plugins/tmux-teams/docs/UPGRADING.md](plugins/tmux-teams/docs/UPGRADIN
 
 ### AI-First Bootstrap (Any Harness — 3 Steps)
 
-Send this repository link to your AI coding agent (`Claude Code`, `ZCode`, `Codex`, `OpenCode`, or `AGY`) and run the three steps below. Project-local `--dry-run` is the safe default; global writes (`--scope global`) are opt-in only.
+Send this repository link to your AI coding agent (`Claude Code`, `ZCode`, `Codex`, `OpenCode`, or `AGY`) and follow the three steps below. Project-local `--dry-run` is the safe default; global writes (`--scope global`) are opt-in only.
 
-1. **Install the plugin** (via marketplace or `git clone` / `npx skills`):
-
-   ```bash
-   claude plugin marketplace add iicmaster/tmux-teams
-   claude plugin install tmux-teams@tmux-teams
-   ```
+1. **Install the plugin** for your harness:
+   - **Claude Code:**
+     ```bash
+     claude plugin marketplace add iicmaster/tmux-teams
+     claude plugin install tmux-teams@tmux-teams
+     ```
+   - **ZCode / Codex / OpenCode / AGY:** clone `iicmaster/tmux-teams` (or install via `npx skills@latest add iicmaster/tmux-teams`) and set `<plugin-root>` to `<repo-or-cache>/plugins/tmux-teams`.
 
 2. **Bootstrap BMAD subagents + default `party-auto` workflow (`.tmux-teams/workflow.json`):**
+   Generated subagent files serve interactive harness sessions; automated `task-run.mjs` loops inject BMAD personas directly into ACP hops. Commit generated project-local subagent files (or keep them clean before `--auto-merge`).
 
    ```bash
-   node plugins/tmux-teams/skills/tmux-teams-setup/scripts/tmux-teams-setup.mjs bootstrap --project-root <repo>
-   node plugins/tmux-teams/skills/tmux-teams-setup/scripts/tmux-teams-setup.mjs bootstrap --yes --project-root <repo>
+   node <plugin-root>/skills/tmux-teams-setup/scripts/tmux-teams-setup.mjs bootstrap --project-root <repo>
+   node <plugin-root>/skills/tmux-teams-setup/scripts/tmux-teams-setup.mjs bootstrap --yes --project-root <repo>
    ```
 
-3. **Create & execute a task in 1 command** (authors `docs/specs/<date>-<slug>.md` via grill gate if no spec exists, or runs directly from `--spec`):
+   If `bootstrap` reports `needsConfig: true`, run `tmux-teams:lane-setup` (or pass `--review-gate-mode opencode-free`).
+
+3. **Start & execute a task in 1 command** (1 command to start; pauses at human `grill_gate` checkpoints and prints the exact `--answer ... --resume` command):
 
    ```bash
-   node plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs --project-root <repo> --prompt "Add feature X" --json
+   node <plugin-root>/skills/tmux-teams/scripts/task-run.mjs --project-root <repo> --prompt "Add feature X" --json
    ```
 
 ### Classic Team-Based Quick Start (`mode: "team"`)

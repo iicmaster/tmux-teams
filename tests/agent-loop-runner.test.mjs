@@ -5,20 +5,25 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { AGENT_WORKFLOW_FILE, buildDefaultAgentWorkflow } from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-workflow.mjs'
 import {
   acquireTokenLease,
   answerAgentGate,
+  captureTreeDigest,
   hopOutboxPath,
+  parseReviewGateReport,
   readAgentRunLedger,
   releaseTokenLease,
   runAgentWorkflow,
   summarizeAgentRuns,
 } from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-loop-runner.mjs'
 
-const RUNNER_CLI = resolve('plugins/tmux-teams/skills/tmux-teams/scripts/agent-loop-runner.mjs')
+const RUNNER_CLI = fileURLToPath(
+  new URL('../plugins/tmux-teams/skills/tmux-teams/scripts/agent-loop-runner.mjs', import.meta.url),
+)
 
 async function withTempRepo(prefix, fn, { initGit = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -331,22 +336,50 @@ test('human_gate rejects stale question_hash, wrong hop_index, non-human actor, 
   })
 })
 
-test('token-scoped worktree delivery fails closed when main working tree is dirty and writes hop-scoped outbox', async () => {
+test('token-scoped worktree delivery completes when autoMerge=false on dirty main, and fails closed when autoMerge=true', async () => {
   await withTempRepo('runner-wt-', async (repo) => {
     // Dirty main repo
     writeFileSync(join(repo, 'README.md'), 'user dirty edit\n', 'utf8')
 
-    const res = await runAgentWorkflow(repo, {
-      tokenId: 'tok_wt',
+    // autoMerge=false succeeds and reports main_dirty without touching user files
+    const resNoMerge = await runAgentWorkflow(repo, {
+      tokenId: 'tok_wt_nomerge',
       workflowId: 'quick-fix',
+      autoMerge: false,
       executors: {
-        execAgent: ({ workdir, outboxPath, agentSpec }) => {
+        execAgent: ({ workdir, agentSpec }) => {
           writeFileSync(join(workdir, 'feature.txt'), 'new work\n', 'utf8')
           return {
             ok: true,
             outbox_text: 'AGENT_VERDICT: done\n',
             verdict: 'done',
-            receipt_identity: agentSpec.model,
+            receipt_identity: `${agentSpec.model} (matched)`,
+          }
+        },
+        execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
+        execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+      },
+    })
+    assert.equal(resNoMerge.ok, true, resNoMerge.reason)
+    assert.equal(resNoMerge.status, 'completed')
+    assert.equal(resNoMerge.delivery.merged, false)
+    assert.equal(resNoMerge.delivery.main_dirty, true)
+    assert.equal(resNoMerge.delivery.ready_to_merge, false)
+    assert.equal(existsSync(hopOutboxPath(repo, 'tok_wt_nomerge', 0, 'implement')), true)
+
+    // autoMerge=true fails closed on dirty main repo
+    const res = await runAgentWorkflow(repo, {
+      tokenId: 'tok_wt',
+      workflowId: 'quick-fix',
+      autoMerge: true,
+      executors: {
+        execAgent: ({ workdir, agentSpec }) => {
+          writeFileSync(join(workdir, 'feature.txt'), 'new work\n', 'utf8')
+          return {
+            ok: true,
+            outbox_text: 'AGENT_VERDICT: done\n',
+            verdict: 'done',
+            receipt_identity: `${agentSpec.model} (matched)`,
           }
         },
         execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
@@ -359,8 +392,6 @@ test('token-scoped worktree delivery fails closed when main working tree is dirt
     assert.equal(res.code, 'main_tree_dirty')
     // User's dirty file in main repo was NOT overwritten
     assert.equal(readFileSync(join(repo, 'README.md'), 'utf8'), 'user dirty edit\n')
-    // Hop-scoped outbox exists
-    assert.equal(existsSync(hopOutboxPath(repo, 'tok_wt', 0, 'implement')), true)
 
     // CLI status + summarizeAgentRuns
     const summary = summarizeAgentRuns(repo, 'tok_wt')
@@ -401,5 +432,51 @@ test('autoMerge succeeds on clean main repo even when .tmux-teams and .mailbox-o
     assert.equal(res.status, 'completed')
     assert.equal(res.delivery.merged, true)
     assert.equal(readFileSync(join(repo, 'delivered.txt'), 'utf8'), 'shipped\n')
+  }, { initGit: true })
+})
+
+test('contract: parseReviewGateReport maps review-gate OBJECTIONS (synthesis.mustFix + blocking findings) to blocking, not blocked', () => {
+  const objectionsReport = JSON.stringify({
+    ok: false,
+    count: 3,
+    synthesis: { verdict: 'OBJECTIONS', mustFix: [{ id: 'f1', summary: 'missing edge guard' }] },
+    reviews: [
+      { profile: 'agy', review: { findings: [{ blocking: true, detail: 'race condition' }] } },
+    ],
+  })
+  const parsedObj = parseReviewGateReport(objectionsReport, '', 5, 'completion_review')
+  assert.equal(parsedObj.outcome, 'blocking')
+  assert.equal(parsedObj.findings.length, 2)
+  assert.match(parsedObj.failure_digest, /^sha256:/)
+
+  const transportFail = parseReviewGateReport('', 'transport error', 3, 'plan_review')
+  assert.equal(transportFail.outcome, 'blocked')
+
+  const passReport = JSON.stringify({ ok: true, count: 3, synthesis: { verdict: 'PASS', mustFix: [] }, reviews: [] })
+  assert.equal(parseReviewGateReport(passReport, '', 0, 'plan_review').outcome, 'pass')
+})
+
+test('contract: captureTreeDigest ignores .tmux-teams and .mailbox-out even without global gitignore', async () => {
+  await withTempRepo('runner-ro-clean-', async (repo) => {
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'clean'], { cwd: repo, encoding: 'utf8' })
+
+    const prevGlobal = process.env.GIT_CONFIG_GLOBAL
+    process.env.GIT_CONFIG_GLOBAL = '/dev/null'
+    try {
+      const before = captureTreeDigest(repo)
+      mkdirSync(join(repo, '.mailbox-out'), { recursive: true })
+      writeFileSync(join(repo, '.mailbox-out', 'task123'), 'outbox bytes\n', 'utf8')
+      mkdirSync(join(repo, '.tmux-teams', 'liveness'), { recursive: true })
+      writeFileSync(join(repo, '.tmux-teams', 'liveness', 'task123.json'), '{}', 'utf8')
+      const after = captureTreeDigest(repo)
+      assert.equal(after, before)
+
+      writeFileSync(join(repo, 'README.md'), 'real mutation\n', 'utf8')
+      assert.notEqual(captureTreeDigest(repo), before)
+    } finally {
+      if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = prevGlobal
+    }
   }, { initGit: true })
 })

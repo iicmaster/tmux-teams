@@ -5,12 +5,15 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { AGENT_WORKFLOW_FILE, buildDefaultAgentWorkflow } from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-workflow.mjs'
 import { executeTaskRun, parseTaskRunArgs } from '../plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs'
 
-const TASK_RUN_CLI = resolve('plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs')
+const TASK_RUN_CLI = fileURLToPath(
+  new URL('../plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs', import.meta.url),
+)
 
 async function withTempRepo(prefix, fn) {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -110,7 +113,90 @@ test('--prompt without spec pauses at grill_gate_spec and saves approved spec to
     assert.equal(saved.status, 'spec_saved')
     assert.match(saved.spec_path, /^docs\/specs\/\d{4}-\d{2}-\d{2}-add-oauth2-login\.md$/)
     assert.equal(existsSync(join(repo, saved.spec_path)), true)
-    assert.match(readFileSync(join(repo, saved.spec_path), 'utf8'), /Auth Spec Draft/)
+    const savedText = readFileSync(join(repo, saved.spec_path), 'utf8')
+    assert.match(savedText, /Auth Spec Draft/)
+    assert.doesNotMatch(savedText, /AGENT_VERDICT:/)
+  })
+})
+
+test('contract: git linked-worktree preserves prompt and spec across separate --answer and --resume, and blocks unsafe --spec', async () => {
+  await withTempRepo('taskrun-git-', async (repo) => {
+    spawnSync('git', ['init', '-b', 'main'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: repo, encoding: 'utf8' })
+    writeFileSync(join(repo, 'README.md'), 'init\n', 'utf8')
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' })
+
+    // Unsafe --spec path outside repo rejected
+    const outside = await executeTaskRun(
+      parseTaskRunArgs(['--project-root', repo, '--spec', '../outside.md']),
+    )
+    assert.equal(outside.ok, false)
+    assert.equal(outside.code, 'unsafe_spec_path')
+
+    const seenBriefs = []
+    const executors = {
+      execAgent: ({ nodeId, outboxPath, briefText, agentSpec, workdir }) => {
+        seenBriefs.push({ nodeId, briefText, hasSpecInWorkdir: existsSync(join(workdir, 'docs', 'specs')) })
+        if (nodeId === 'spec_author') {
+          mkdirSync(join(outboxPath, '..'), { recursive: true })
+          writeFileSync(outboxPath, '# Git Spec\nRequirements.\nAGENT_VERDICT: spec_ready\nTEAM_DONE x\n', 'utf8')
+          return {
+            ok: true,
+            outbox_text: '# Git Spec\nRequirements.\nAGENT_VERDICT: spec_ready\nTEAM_DONE x\n',
+            verdict: 'spec_ready',
+            receipt_identity: `${agentSpec.model} (matched)`,
+          }
+        }
+        const verdict = nodeId === 'plan' ? 'plan_ready' : 'done'
+        return {
+          ok: true,
+          outbox_text: `AGENT_VERDICT: ${verdict}\n`,
+          verdict,
+          receipt_identity: `${agentSpec.model} (matched)`,
+        }
+      },
+      execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+      execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
+    }
+
+    const p1 = await executeTaskRun(
+      parseTaskRunArgs(['--project-root', repo, '--prompt', 'Build billing widget', '--token', 'tok_git']),
+      { executors },
+    )
+    assert.equal(p1.status, 'waiting_human')
+    assert.equal(p1.node_id, 'grill_gate_spec')
+    assert.match(p1.next_command, /--answer tok_git/)
+
+    // Answer WITHOUT --resume (no --prompt re-passed) -> writes spec inside worktree & keeps main clean
+    const a1 = await executeTaskRun(
+      parseTaskRunArgs([
+        '--project-root', repo,
+        '--answer', 'tok_git',
+        '--hop', String(p1.hop_index),
+        '--question-hash', p1.question_hash,
+        '--outcome', 'approved',
+        '--text', 'go ahead',
+      ]),
+      { executors },
+    )
+    assert.equal(a1.ok, true)
+    assert.match(a1.spec_path, /^docs\/specs\/\d{4}-\d{2}-\d{2}-build-billing-widget\.md$/)
+    assert.equal(existsSync(join(repo, a1.spec_path)), false)
+    assert.equal(existsSync(join(repo, '.tmux-teams', 'worktrees', 'tok_git', a1.spec_path)), true)
+
+    // Separate --resume -> reaches grill_gate_plan with prompt & spec preserved
+    const p2 = await executeTaskRun(
+      parseTaskRunArgs(['--project-root', repo, '--resume', 'tok_git']),
+      { executors },
+    )
+    assert.equal(p2.status, 'waiting_human')
+    assert.equal(p2.node_id, 'grill_gate_plan')
+    const planBrief = seenBriefs.find((b) => b.nodeId === 'plan')
+    assert.match(planBrief.briefText, /Build billing widget/)
+    assert.match(planBrief.briefText, new RegExp(a1.spec_path))
+    assert.equal(planBrief.hasSpecInWorkdir, true)
   })
 })
 

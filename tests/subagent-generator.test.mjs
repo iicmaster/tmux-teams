@@ -3,9 +3,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import {
   generateDefaultWorkflow,
@@ -15,7 +16,9 @@ import {
 import { main as setupMain } from '../plugins/tmux-teams/skills/tmux-teams-setup/scripts/tmux-teams-setup.mjs'
 import { validateAgentWorkflow } from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-workflow.mjs'
 
-const SETUP_CLI = resolve('plugins/tmux-teams/skills/tmux-teams-setup/scripts/tmux-teams-setup.mjs')
+const SETUP_CLI = fileURLToPath(
+  new URL('../plugins/tmux-teams/skills/tmux-teams-setup/scripts/tmux-teams-setup.mjs', import.meta.url),
+)
 
 function withTempDir(prefix, fn) {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -66,9 +69,15 @@ test('generates valid files for all 5 harnesses with YAML line-1 ---, OpenCode b
     const ocDev = readFileSync(join(repo, '.opencode', 'agents', 'bmad-dev.md'), 'utf8')
     assert.match(ocDev, /tools:\n  write: true\n  edit: true\n  bash: true/)
 
-    // Codex: TOML marker + literal multiline string
+    // Codex: TOML marker + required name + sandbox_mode + literal multiline string
+    const codexAnalyst = readFileSync(join(repo, '.codex', 'agents', 'bmad-analyst.toml'), 'utf8')
+    assert.match(codexAnalyst, /name = "bmad-analyst"/)
+    assert.match(codexAnalyst, /sandbox_mode = "read-only"/)
+
     const codexDev = readFileSync(join(repo, '.codex', 'agents', 'bmad-dev.toml'), 'utf8')
     assert.ok(codexDev.startsWith('# managed-by: tmux-teams-setup;'))
+    assert.match(codexDev, /name = "bmad-dev"/)
+    assert.doesNotMatch(codexDev, /sandbox_mode = "read-only"/)
     assert.match(codexDev, /description = "/)
     assert.match(codexDev, /developer_instructions = '''\n/)
     assert.equal(inspectManagedFile(codexDev, 'toml').managed, true)
@@ -219,5 +228,32 @@ test('tmux-teams-setup bootstrap CLI runs dry-run by default and applies on --ye
     assert.equal(cliRes.status, 0, cliRes.stderr)
     assert.equal(existsSync(join(repo, '.claude', 'agents', 'bmad-dev.md')), true)
     assert.equal(existsSync(join(repo, '.tmux-teams', 'workflow.json')), true)
+  })
+})
+
+test('contract: refuses dangling symlink targets, auto-detects package.json test script, and runs default readinessReport probe', () => {
+  withTempDir('subgen-contract-', (root) => {
+    const repo = join(root, 'node-app')
+    const outsideVictim = join(root, 'victim.md')
+    mkdirSync(join(repo, '.claude', 'agents'), { recursive: true })
+    // Dangling symlink (target does not exist yet!)
+    symlinkSync(outsideVictim, join(repo, '.claude', 'agents', 'bmad-dev.md'))
+
+    const subRes = generateSubagents({
+      projectRoot: repo,
+      scope: 'project',
+      roster: 'core',
+      harnesses: ['claude'],
+      dryRun: false,
+    })
+    assert.equal(subRes.actions.find((a) => a.agent === 'bmad-dev').action, 'skip_symlink')
+    assert.equal(existsSync(outsideVictim), false)
+
+    // package.json scripts.test auto-detection
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'x', scripts: { test: 'node test.js' } }), 'utf8')
+    // Real readinessReport (probeLanes omitted)
+    const wfRes = generateDefaultWorkflow({ projectRoot: repo, dryRun: true })
+    assert.equal(wfRes.ok, true)
+    assert.deepEqual(wfRes.workflow.workflows['party-auto'].nodes.verify.command, ['npm', 'test'])
   })
 })
