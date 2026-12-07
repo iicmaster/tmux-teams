@@ -814,3 +814,47 @@ func main() {
   const ok = byEndpoint(extractGo(miniRepo(t, { 'mod.go': base, 'main.go': caller('') }), '.', 'api').routes)['GET /m'];
   assert.equal(ok.state, 'resolved_static', JSON.stringify(ok.reasons));
 });
+
+test('r5: engine ถูกส่งเข้า helper ก่อนลงทะเบียน route = receiver_escapes_to_call (helper อาจ Use)', (t) => {
+  const root = miniRepo(t, {
+    'main.go': `package main
+
+${GIN}
+func extra(r gin.IRouter) { r.Use(auth) }
+
+type M struct{}
+
+func (m *M) RegisterRoutes(r gin.IRouter) {
+	r.GET("/m", h)
+}
+
+func main() {
+	r := gin.New()
+	extra(r)
+	r.GET("/x", h)
+}
+
+func wire() {
+	e := gin.New()
+	m := &M{}
+	m.RegisterRoutes(e)
+	e.GET("/after", h)
+}
+
+func grp() {
+	e := gin.New()
+	g := e.Group("/g")
+	extra(g)
+	g.GET("/gx", h)
+}
+
+func h(c *gin.Context) {}
+`,
+  });
+  const r = byEndpoint(extractGo(root, '.', 'api').routes);
+  assert.deepEqual(codesOf(r['GET /x']), ['receiver_escapes_to_call']);
+  assert.deepEqual(codesOf(r['GET /g/gx']), ['receiver_escapes_to_call']);
+  // ยกเว้น: call ของ registration method ที่ไม่ Use/ส่งต่อ parameter
+  assert.equal(r['GET /after'].state, 'resolved_static', JSON.stringify(r['GET /after'].reasons));
+  assert.equal(r['GET /m'].state, 'resolved_static', JSON.stringify(r['GET /m'].reasons));
+});

@@ -8,6 +8,8 @@
 // RHS ที่อนุญาต: `<ginAlias>.New()`/`.Default()` · factory `F()`/`pkg.F()` ที่มี `return v` ตัวเดียว · `<p>.Group("lit", mw...)`
 // parameter = engine เมื่อทุก call site resolve receiver type ได้ (`T{}`/`&T{}`/`F()`→*T/`x :=`/range literal) และส่ง engine เดียวกัน
 // ไฟล์ใน proof chain (declaration, call site, factory, handler) มี build constraint หรือ `import "C"` = build_constrained
+// engine/group ที่ proof พึ่งถูกส่งเป็น argument (R3) ก่อน route = receiver_escapes_to_call (ไม่ไล่ middleware ข้ามฟังก์ชัน)
+//   ยกเว้น call ของ registration func/method ที่ parameter ปลายทางไม่ Use ไม่ส่งต่อ ไม่อยู่นอก grammar · composite (R4)/return (R5) ยังไม่นับเป็นการหลุด
 // - path param gin ':id' → '{id}' ให้ตรงรูปที่ spa-callers.templateMatchesPath และ Laravel ใช้
 // - catch-all '*name' → '{name}' + reason catch_all_param (template เทียบได้ทีละ segment เท่านั้น)
 // - receiver ที่พิสูจน์ไม่ได้ → prefix ว่าง + receiver_origin_unproven (ไม่เดา prefix)
@@ -232,7 +234,8 @@ function classifyName(fn, name) {
     if (p === fn.namePos || /^\s*\.\s*[A-Za-z_]/.test(s.slice(p + name.length, p + name.length + 40))) continue; // ชื่อ func เอง · pkg.Type
     if (fn.recvName === name || fn.params.includes(name)) binds.push({ kind: 'param', pos: p }); else bad.push(p); // named result/type ชนชื่อ
   }
-  if (fn.bodyOpen === -1) return { binds, bad };
+  const args = []; // ตำแหน่ง R3 — ใช้ตรวจ engine/group ที่หลุดเข้า call อื่น
+  if (fn.bodyOpen === -1) return { binds, bad, args };
   for (const m of s.slice(fn.bodyOpen + 1, fn.end).matchAll(re)) {
     const p = fn.bodyOpen + 1 + m.index;
     const after = s.slice(p + name.length, p + name.length + 300);
@@ -260,12 +263,12 @@ function classifyName(fn, name) {
     const io = innerOpen(s, fn.bodyOpen + 1, p);
     const opener = io === -1 ? '' : s[io];
     if (opener === '(' && (pn === '(' || pn === ',') && (nc === ',' || nc === ')')
-      && !/(?:\b(?:func|var|const|type|import)|\))\s*$/.test(s.slice(Math.max(0, io - 40), io))) continue; // R3 (ไม่ใช่ param list/var group)
+      && !/(?:\b(?:func|var|const|type|import)|\))\s*$/.test(s.slice(Math.max(0, io - 40), io))) { args.push({ pos: p, open: io }); continue; } // R3 (ไม่ใช่ param list/var group)
     if (opener === '{' && (pn === '{' || pn === ',' || (pn === ':' && prevNs.slice(-2) !== '::')) && (nc === ',' || nc === '}')) continue; // R4
     if (/\breturn$/.test(prevT) && /^[ \t]*(?:[\n,;}]|$)/.test(after)) continue; // R5
     bad.push(p);
   }
-  return { binds, bad };
+  return { binds, bad, args };
 }
 
 /** expression ทั้งก้อนที่ start: `[&]X(...)` หรือ `[&]X{...}` (X = ident | pkg.ident) จบที่วงเล็บปิด — ไม่มี chain ต่อท้าย */
@@ -600,8 +603,40 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
       ...base,
       middleware: base.kind === 'group' ? [...base.middleware, ...u.mw] : base.middleware,
       global: base.kind === 'engine' ? [...base.global, ...u.mw] : base.global,
-      unresolved: base.unresolved ?? u.taint,
+      unresolved: base.unresolved ?? u.taint ?? escapeOf(fn, v, from, pos),
     };
+  }
+
+  /**
+   * v ถูกส่งเป็น argument (R3) ก่อน pos → func ปลายทางอาจ Use/แก้ engine/group ตัวนี้ — ไม่ไล่ middleware ข้ามฟังก์ชัน
+   * ยกเว้นเดียว: call ของ registration func/method ที่ทุกตัวชื่อนั้นใน module ใช้ parameter นั้นแบบ ไม่ Use ไม่ส่งต่อ ไม่อยู่นอก grammar
+   */
+  function escapeOf(fn, v, from, pos) {
+    const f = fn.file;
+    for (const a of classify(fn, v).args) {
+      if (a.pos <= from || a.pos >= pos) continue;
+      const callee = /(?:([A-Za-z_]\w*)\s*\.\s*)?([A-Za-z_]\w*)\s*$/.exec(f.masked.slice(Math.max(0, a.open - 120), a.open));
+      const close = matchParen(f.masked, a.open);
+      const idx = close === -1 ? -1 : splitArgs(f.code, f.masked, a.open + 1, close).findIndex((x) => x.pos === a.pos);
+      let cands = [];
+      if (callee && idx !== -1) {
+        const [, q, n] = callee;
+        if (!q) cands = funcs.filter((x) => x.file.dir === f.dir && !x.recvType && x.name === n);
+        else if (f.imports.has(q) && !pkgNameErr(fn, q)) cands = funcs.filter((x) => x.file.dir === pkgDirOf(f.imports.get(q)) && !x.recvType && x.name === n);
+        else cands = funcs.filter((x) => x.recvType && x.name === n);
+      }
+      const safe = cands.length > 0 && cands.every((c) => {
+        const pn = c.params[idx];
+        if (!pn) return false;
+        const cc = classify(c, pn);
+        return cc.bad.length === 0 && cc.args.length === 0
+          && !new RegExp(`(?<![\\w.])${escRe(pn)}\\s*\\.\\s*Use\\s*\\(`).test(c.file.masked.slice(c.bodyOpen, c.end));
+      });
+      if (!safe) {
+        return { code: 'receiver_escapes_to_call', location: where(fn, a.pos), detail: `${v} ถูกส่งเป็น argument ให้ ${callee?.[0]?.trim() || 'call'}() ก่อนลงทะเบียน route — func ปลายทางอาจติด middleware/แก้ ${v} (ไม่ไล่ข้ามฟังก์ชัน)` };
+      }
+    }
+    return null;
   }
 
   /** handler แบบ qualified: recv.Field.Method · pkg.Func · Func — ชื่อหัวต้องผ่าน grammar (recv = binding เดียว · อื่น = ไม่มี local) */
