@@ -1,6 +1,6 @@
 ---
 name: api-contract
-description: สร้าง/ปรับ contract MD ของหนึ่ง endpoint, สกัด zone 1 จาก source (Laravel / CodeIgniter 3 auto-detect หรือ config), ร่าง zone 2, เตรียม approval payload (ผ่าน scripts/payload.mjs เท่านั้น) และตรวจ approval ผ่าน GitHub PR review — Use when / ใช้เมื่อ ต้องการสกัด endpoint contracts, ร่าง Zone 2, ยืนยัน citation จาก source หรือสร้าง GitHub PR approval payload
+description: สร้าง/ปรับ contract MD ของหนึ่ง endpoint, สกัด zone 1 จาก source (Laravel / CodeIgniter 3 / Go gin auto-detect หรือ config), ร่าง zone 2, เตรียม approval payload (ผ่าน scripts/payload.mjs เท่านั้น) และตรวจ approval ผ่าน GitHub PR review — Use when / ใช้เมื่อ ต้องการสกัด endpoint contracts, ร่าง Zone 2, ยืนยัน citation จาก source หรือสร้าง GitHub PR approval payload
 ---
 
 # api-contract — contract หนึ่ง endpoint
@@ -41,7 +41,7 @@ entries: []
 unresolved_candidates: []
 ```
 
-3. (ตัวเลือก) `docs/api/api-contract.config.json` เมื่อโครงสร้างไม่ตรง auto-detect ของ `lib/repo-config.mjs` (Laravel และ CodeIgniter 3 ทั้งที่ root `.` หรือโฟลเดอร์ย่อยระดับแรก รวมถึง AngularJS SPA callers ใน `frontend/app`, `admin/app`):
+3. (ตัวเลือก) `docs/api/api-contract.config.json` เมื่อโครงสร้างไม่ตรง auto-detect ของ `lib/repo-config.mjs` (Laravel, CodeIgniter 3 และ Go gin จาก `go.mod` ทั้งที่ root `.` หรือโฟลเดอร์ย่อยระดับแรก รวมถึง AngularJS SPA callers ใน `frontend/app`, `admin/app`):
 
 ```json
 {
@@ -82,13 +82,14 @@ node <plugin-root>/skills/api-contract/scripts/verify-claim.mjs --repo <repo-roo
 ## โครงสร้างไฟล์
 
 ~~~text
-lib/repo-config.mjs       zero-config auto-detect (Laravel/CI3/SPA) + โหลด docs/api/api-contract.config.json + path/app_id guards
+lib/repo-config.mjs       zero-config auto-detect (Laravel/CI3/Go/SPA) + โหลด docs/api/api-contract.config.json + path/app_id guards
 lib/endpoint-id.mjs       endpoint_id = SHA-256 canonical [app_id,domain,endpoint]; <method-lower>--<hash>.md
 lib/canonical.mjs         canonical JSON + digest 6 ชนิด (source/test/bruno/meaning/evidence + policy_digest) + drift
 lib/contract-schema.mjs   frontmatter 16 keys + 18 body headings + splitZones + claim-ref สี่ ELI + Certification/Evidence parser + mini-YAML
 lib/md-io.mjs             atomic zone-1 regenerate (temp+rename, hash ก่อนแทนที่, parse fail คงไฟล์เดิม)
 lib/extract-laravel.mjs   Laravel: routes+providers/bootstrap/app.php+kernel+middleware+HEAD synthesis+composer projections+test binding
 lib/extract-ci3.mjs       CodeIgniter 3 convention routing: visibility-aware + default/remap/index-elision + load deps
+lib/extract-go.mjs        Go gin: <recv>.GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS/Any/Handle + Group ซ้อน + Use · `:id`→`{id}` · ข้าม `_test.go`/`vendor/`
 lib/spa-callers.mjs       AngularJS SPA call sites (factory + Upload.upload/$http) + internal/external แยกด้วย path เทียบ inventory
 lib/approval-github.mjs   verifier: authenticity/freshness/commit_id/separation of duties ผ่าน gh api (node_id ถาวร)
 scripts/extract.mjs       inventory JSON รูปตายตัว (fail closed เมื่อพบ stack ที่ไม่รู้จัก)
@@ -135,6 +136,6 @@ body headings (18 ตามลำดับ): `ELI5, ELI10, ELI15, Expert, Reques
 
 ## ขอบเขตที่รองรับใน v1
 
-- **Backend extractors:** Laravel (`routes/web.php`, `routes/api.php`, `RouteServiceProvider.php`, `bootstrap/app.php` `apiPrefix`) และ CodeIgniter 3 convention routing (`application/controllers`, visibility-aware) — stack อื่นจะ fail closed
+- **Backend extractors:** Laravel (`routes/web.php`, `routes/api.php`, `RouteServiceProvider.php`, `bootstrap/app.php` `apiPrefix`) CodeIgniter 3 convention routing (`application/controllers`, visibility-aware) และ Go gin (`go.mod`; stack `go`/`gin`; path/group/method ที่ไม่ใช่ literal, receiver แบบ chain, `.Group()` ไม่ผูกตัวแปร, `Match/Static*/NoRoute` = reason ไม่เดา; receiver ที่ไม่ได้มาจาก `.Group()` ในไฟล์เดียวกันถือเป็น root; `Use` ข้ามไฟล์/ข้ามฟังก์ชันและ test binding ของ Go ยังไม่ derive) — stack อื่นจะ fail closed
 - **Frontend SPA caller extractor:** AngularJS (`backendAPI`, `laravelAPI`, `$http`, `Upload.upload`) — SPA ที่ใช้ `fetch`/`axios` จะยังสกัดไม่พบใน v1
 - **Runtime:** เมื่อไม่ได้รัน runtime verification จริง คง `runtime_check: not_run` → `INVENTORY_UNRESOLVED`

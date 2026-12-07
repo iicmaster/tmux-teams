@@ -14,12 +14,14 @@ import { fileURLToPath } from 'node:url';
 import { endpointId } from '../lib/endpoint-id.mjs';
 import { extractLaravel } from '../lib/extract-laravel.mjs';
 import { extractCi3 } from '../lib/extract-ci3.mjs';
+import { extractGo } from '../lib/extract-go.mjs';
 import { extractSpaCallers } from '../lib/spa-callers.mjs';
 import { loadRepoConfig } from '../lib/repo-config.mjs';
 
 export const STACK_EXTRACTORS = Object.freeze({
   laravel: extractLaravel,
   ci3: extractCi3,
+  go: extractGo,
 });
 
 export function extractApp(repoRoot, appCfg) {
