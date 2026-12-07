@@ -830,7 +830,7 @@ test('validate: verifyArtifact ปฏิเสธ file:// นอก repo แล�
   fs.mkdirSync(path.join(repo, 'build'), { recursive: true });
   fs.symlinkSync(path.join(outside, 'leak.json'), path.join(repo, 'build', 'sym.json'));
 
-  const abs = path.join(repo, 'docs', 'api', 'contracts', 'api', `GET--${endpointId({ app_id: 'api', domain: null, method: 'GET', path: '/' })}.md`);
+  const abs = path.join(repo, 'docs', 'api', 'contracts', contractRelPath({ app_id: 'api', method: 'GET', endpoint_id: endpointId({ app_id: 'api', domain: null, method: 'GET', path: '/' }) }));
   const parsed = parseContract(fs.readFileSync(abs, 'utf8'));
   const z3Signer = 'U_kgDOZ3Reviewer';
   fs.writeFileSync(path.join(repo, 'docs', 'api', 'contract-policy.yml'), POLICY_YML.replace('  zone3: []', `  zone3:\n    - ${z3Signer}`));
@@ -922,7 +922,7 @@ test('validate: เมื่อ contract-policy.yml เปลี่ยน Zone 3
     mds: [{ appId: 'api', endpoint: 'GET /' }],
   });
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
-  const abs = path.join(repo, 'docs', 'api', 'contracts', 'api', `GET--${endpointId({ app_id: 'api', domain: null, method: 'GET', path: '/' })}.md`);
+  const abs = path.join(repo, 'docs', 'api', 'contracts', contractRelPath({ app_id: 'api', method: 'GET', endpoint_id: endpointId({ app_id: 'api', domain: null, method: 'GET', path: '/' }) }));
   fs.mkdirSync(path.join(repo, 'build'), { recursive: true });
   fs.writeFileSync(path.join(repo, 'build', 'ok.json'), 'ok\n');
   const sha = await import('node:crypto');
@@ -1138,8 +1138,8 @@ test('validate real-git: delete+recreate, monorepo subdir ./ resolution, shallow
   });
   const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
 
-  git(bare, ['init', '--bare']);
-  git(work, ['init']);
+  git(bare, ['init', '--bare', '-b', 'main']);
+  git(work, ['init', '-b', 'main']);
   git(work, ['config', 'user.email', 'test@example.test']);
   git(work, ['config', 'user.name', 'Test']);
 
