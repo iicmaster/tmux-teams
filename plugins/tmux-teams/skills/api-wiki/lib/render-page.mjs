@@ -661,6 +661,7 @@ export function renderProvenanceList(p) {
     ['source_revision', prov.source_revision ?? '—'],
     ['working_tree_dirty', dirty],
     ['approval_verified_at', prov.approval_verified_at ?? 'never (ยังไม่เคยตรวจ approval)'],
+    ...(prov.approval_source ? [['approval_source', prov.approval_source === 'advisor-receipt' ? 'advisor-receipt (ไฟล์ใน repo · ตรวจความสอดคล้องเท่านั้น อ่อนกว่า GitHub review)' : prov.approval_source]] : []),
     ['built_at', prov.built_at ?? '—'],
     ['renderer_version', prov.renderer_version ?? RENDERER_VERSION],
     ['inventory_digest', prov.inventory_digest ?? '—'],

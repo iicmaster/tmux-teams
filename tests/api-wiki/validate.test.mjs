@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 
 import { runValidation, loadDefaultDeps, verifyArtifact, defaultGitOps, readPolicyFile, computeInputFilesDigest } from '../../plugins/tmux-teams/skills/api-wiki/scripts/validate.mjs';
 import { runRender, loadDefaultDeps as loadRealRenderDeps } from '../../plugins/tmux-teams/skills/api-wiki/scripts/render.mjs';
@@ -23,7 +24,7 @@ import {
   EVIDENCE_STATUS_CLASS,
   MEANING_STATUS_ORDER,
 } from '../../plugins/tmux-teams/skills/api-wiki/lib/render-page.mjs';
-import { renderZone1, buildStubBody, parseContract, parseCertification, renderYaml } from '../../plugins/tmux-teams/skills/api-contract/lib/contract-schema.mjs';
+import { renderZone1, buildStubBody, parseContract, parseCertification, renderYaml, parseYaml } from '../../plugins/tmux-teams/skills/api-contract/lib/contract-schema.mjs';
 import { meaningDigest, policyDigest } from '../../plugins/tmux-teams/skills/api-contract/lib/canonical.mjs';
 import { payloadDigest } from '../../plugins/tmux-teams/skills/api-contract/lib/approval-github.mjs';
 import { PAYLOAD_SCHEMA_VERSION } from '../../plugins/tmux-teams/skills/api-contract/scripts/payload.mjs';
@@ -1687,4 +1688,85 @@ test('validate real-git: --trusted-policy-ref ปฏิเสธ policy ที�
   const badRep = await runValidation({ repoRoot: work, deps: await makeDeps(work), gitOps: defaultGitOps(work), trustedPolicyRef: 'main', mutate: false });
   assert.equal(badRep.valid, false);
   assert.ok(badRep.findings.some((f) => f.code === 'policy_untrusted_change'));
+});
+
+// ---- approval.source: advisor-receipt (opt-in) -------------------------------------
+
+const ADVISOR_POLICY_YML = `repository: {provider: github, full_name: o/r, node_id: R_test}
+signers:
+  zone2: []
+  zone3: []
+  same_operator_node_ids: []
+approval:
+  source: advisor-receipt
+  zone2_seats:
+    - "codex:gpt-6-luna[max]"
+  zone3_seats:
+    - "agy:gemini-4-carbon-high"
+`;
+
+function buildAdvisorCase(policyYml) {
+  const repo = makeRepo({
+    routes: [route('api', 'GET', '/')],
+    mappingEntries: [{ app_id: 'api', endpoint: 'GET /' }],
+    mds: [{ appId: 'api', endpoint: 'GET /' }],
+  });
+  fs.writeFileSync(path.join(repo, 'docs/api/contract-policy.yml'), policyYml);
+  const pDigest = policyDigest(parseYaml(policyYml));
+  const fm = fixtureFm('api', 'GET /');
+  const curMeaning = meaningDigest(parseContract(stubMd('api', 'GET /')).zone2Text);
+  const head = 'd'.repeat(40);
+  const payload = zone2Payload(fm, { meaning_digest: curMeaning, certified_against: fm.source_digest, policy_digest: pDigest, reviewed_commit: head });
+  const pd = payloadDigest(payload);
+  const receipt = JSON.stringify({
+    schema: 'acp-session-receipt', schema_version: 'acp-session-receipt.v1', task_id: 'rev-1',
+    dispatch_id: '00000000-0000-4000-8000-000000000001', worker: 'codex', operation_outcome: 'succeeded',
+    effective_identity: 'gpt-6-luna[max]', identity_status: 'matched',
+  });
+  const outbox = `REVIEWED_HEAD: ${head}\nVERDICT: APPROVE\nPAYLOAD_DIGEST: ${pd}\nTEAM_DONE rev-1\n`;
+  fs.mkdirSync(path.join(repo, 'docs/api/reviews'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'docs/api/reviews/get-root.receipt.json'), receipt);
+  fs.writeFileSync(path.join(repo, 'docs/api/reviews/get-root.outbox.txt'), outbox);
+  const sha = (s) => `sha256:${crypto.createHash('sha256').update(s).digest('hex')}`;
+  const md = withCert(stubMd('api', 'GET /'), 'api', 'GET /', {
+    cert: {
+      reviewed_commit: head,
+      meaning_digest: curMeaning,
+      certified_against: fm.source_digest,
+      policy_digest: pDigest,
+      approval_ref: {
+        provider: 'advisor-receipt', seat: 'codex:gpt-6-luna[max]',
+        receipt_path: 'docs/api/reviews/get-root.receipt.json', receipt_sha256: sha(receipt),
+        outbox_path: 'docs/api/reviews/get-root.outbox.txt', outbox_sha256: sha(outbox),
+        payload_digest: pd,
+      },
+    },
+  });
+  fs.writeFileSync(path.join(repo, 'docs/api/contracts/api', 'get--' + endpointId({ app_id: 'api', domain: null, method: 'GET', path: '/' }) + '.md'), md);
+  return repo;
+}
+
+test('validate advisor-receipt (a): receipt + outbox ใน repo ถูกต้อง → CERTIFIED โดยไม่เรียก GitHub', async () => {
+  const repo = buildAdvisorCase(ADVISOR_POLICY_YML);
+  const deps = await makeDeps(repo, { fetchReview: async () => { throw new Error('ต้องไม่เรียก GitHub'); } });
+  const rep = await validate(repo, { deps });
+  assert.equal(rep.valid, true, JSON.stringify(rep.findings.filter((f) => f.severity === 'invalid')));
+  assert.equal(rep.endpoints[0].meaning.status, 'CERTIFIED');
+  assert.equal(rep.approval.source, 'advisor-receipt');
+});
+
+test('validate advisor-receipt (f): policy ไม่มี approval.source → github เดิม; ref แบบ advisor = INVALID_APPROVAL', async () => {
+  const repo = buildAdvisorCase(POLICY_YML);
+  const rep = await validate(repo, { deps: await makeDeps(repo, { fetchReview: reviewWith(null) }) });
+  assert.equal(rep.valid, false);
+  assert.equal(rep.approval.source, 'github');
+  assert.ok(rep.findings.some((f) => f.code === 'invalid_approval' && f.detail.includes('policy ไม่ได้เปิด approval.source: advisor-receipt')), JSON.stringify(rep.findings));
+});
+
+test('validate advisor-receipt: approval.source ไม่รู้จัก = fail closed (policy_invalid)', async () => {
+  const repo = buildAdvisorCase(ADVISOR_POLICY_YML.replace('source: advisor-receipt', 'source: gitlab'));
+  const rep = await validate(repo, { deps: await makeDeps(repo) });
+  assert.equal(rep.valid, false);
+  assert.ok(rep.findings.some((f) => f.code === 'policy_invalid'));
+  assert.ok(rep.findings.some((f) => f.code === 'invalid_approval'));
 });

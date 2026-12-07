@@ -69,6 +69,7 @@ export async function loadDefaultDeps(repoRoot, overrides = {}) {
   const canonical = await import(toUrl(path.join(bundledDir, 'lib', 'canonical.mjs')));
   const endpointIdLib = await import(toUrl(path.join(bundledDir, 'lib', 'endpoint-id.mjs')));
   const approval = await import(toUrl(path.join(bundledDir, 'lib', 'approval-github.mjs')));
+  const approvalAdvisor = await import(toUrl(path.join(bundledDir, 'lib', 'approval-advisor.mjs')));
   const payloadScript = await import(toUrl(path.join(bundledDir, 'scripts', 'payload.mjs')));
   const extractScript = await import(toUrl(path.join(extractorDir, 'scripts', 'extract.mjs')));
   const initScript = await import(toUrl(path.join(extractorDir, 'scripts', 'init.mjs')));
@@ -87,6 +88,8 @@ export async function loadDefaultDeps(repoRoot, overrides = {}) {
     payloadDigest: approval.payloadDigest,
     verifyZoneApproval: approval.verifyZoneApproval,
     githubFetchReview: approval.githubFetchReview,
+    verifyAdvisorApproval: approvalAdvisor.verifyAdvisorApproval,
+    readReviewFile: approvalAdvisor.readReviewFile,
     endpointId: endpointIdLib.endpointId,
     parseEndpoint: endpointIdLib.parseEndpoint,
     contractRelPath: endpointIdLib.contractRelPath,
@@ -716,6 +719,33 @@ export async function runValidation(options = {}) {
       const [owner, repo] = String(policy?.repository?.full_name ?? '/').split('/');
       return deps.githubFetchReview({ owner, repo, pr_id, review_id });
     });
+  // แหล่งรับรอง: ไม่มี key = github ตามเดิม · advisor-receipt = opt-in · ค่าอื่น fail closed
+  const approvalSource = policy?.approval?.source ?? 'github';
+  if (!['github', 'advisor-receipt'].includes(approvalSource)) {
+    invalid('policy_invalid', `contract-policy.yml approval.source=${approvalSource} ไม่รู้จัก (github | advisor-receipt)`);
+  }
+  const advisorPolicy = {
+    zones: {
+      2: { seats: policy?.approval?.zone2_seats ?? [] },
+      3: { seats: policy?.approval?.zone3_seats ?? [] },
+    },
+  };
+  const verifyApproval = async (args) => {
+    if (approvalSource === 'advisor-receipt') {
+      return deps.verifyAdvisorApproval({
+        ...args,
+        policy: advisorPolicy,
+        readFile: (rel) => deps.readReviewFile(repoRoot, rel),
+      });
+    }
+    if (approvalSource !== 'github') {
+      return { status: 'INVALID_APPROVAL', reasons: [`approval.source=${approvalSource} ไม่รู้จัก`], verified: false };
+    }
+    if (args.approvalRef?.provider === 'advisor-receipt') {
+      return { status: 'INVALID_APPROVAL', reasons: ['approval_ref เป็น advisor-receipt แต่ policy ไม่ได้เปิด approval.source: advisor-receipt'], verified: false };
+    }
+    return deps.verifyZoneApproval({ ...args, fetchReview });
+  };
   const approvalByEndpoint = {};
   let anyApprovalChecked = false;
 
@@ -763,14 +793,13 @@ export async function runValidation(options = {}) {
         policy_digest: certValue.policy_digest,
         digests: { source_digest: certValue.certified_against, meaning_digest: certValue.meaning_digest },
       };
-      verifyZone2 = await deps.verifyZoneApproval({
+      verifyZone2 = await verifyApproval({
         zone: 2,
         expected,
         currentDigests: currentZone2,
         approvalRef: certValue.approval_ref,
         policy: policyForVerifier,
         zone2History: [],
-        fetchReview,
       });
       anyApprovalChecked = anyApprovalChecked || ['CERTIFIED', 'STALE', 'INVALID_APPROVAL'].includes(verifyZone2.status);
       if (verifyZone2.status === 'INVALID_APPROVAL') {
@@ -818,8 +847,8 @@ export async function runValidation(options = {}) {
       let approval = { state: 'approval_unverified', reason: 'ไม่มี approval_ref หรือ author_node_id' };
       if (evSchemaInvalid) {
         approval = { state: 'invalid_approval', reason: 'schema ของ evidence approval_ref ไม่ถูกต้อง' };
-      } else if (r.approval_ref && r.approval_ref.author_node_id) {
-        const runEvVerify = async (pDigest) => deps.verifyZoneApproval({
+      } else if (r.approval_ref && (r.approval_ref.author_node_id || r.approval_ref.seat)) {
+        const runEvVerify = async (pDigest) => verifyApproval({
           zone: 3,
           expected: {
             schema_version: deps.PAYLOAD_SCHEMA_VERSION,
@@ -847,7 +876,6 @@ export async function runValidation(options = {}) {
           approvalRef: r.approval_ref,
           policy: policyForVerifier,
           zone2History,
-          fetchReview,
         });
         let verify = await runEvVerify(evPolicyDigest);
         if (r.policy_digest == null && verify.status === 'INVALID_APPROVAL') {
@@ -977,6 +1005,7 @@ export async function runValidation(options = {}) {
     approval: {
       // มติ 14: ไม่รับจาก cache — เวลานี้คือเวลาที่ตรวจจริงรอบนี้ (null = ยังไม่มี approval ให้ตรวด/ตรวจไม่ได้ทั้งหมด)
       verified_at: anyApprovalChecked ? new Date().toISOString() : null,
+      source: approvalSource,
       policy_digest: deps.policyDigest(policy),
       source_revision: gitOps.headRevision?.() ?? null,
       working_tree_dirty: gitOps.isDirty?.() ?? null,
@@ -1001,6 +1030,8 @@ function collectZone2SignerHistory(relContract, currentParsed, gitOps, deps) {
       if (cert.value?.policy_digest) policyDigests.add(cert.value.policy_digest);
       if (cert.value?.approval_ref?.author_node_id) {
         signers.push({ author_node_id: cert.value.approval_ref.author_node_id });
+      } else if (cert.value?.approval_ref?.seat) {
+        signers.push({ seat: cert.value.approval_ref.seat });
       }
     }
   };

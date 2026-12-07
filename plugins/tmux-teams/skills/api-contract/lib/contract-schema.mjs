@@ -583,6 +583,10 @@ export const CERTIFICATION_KEYS = [
 export const APPROVAL_REF_KEYS = [
   'provider', 'repository_node_id', 'pr_id', 'review_id', 'author_node_id', 'payload_digest',
 ];
+// approval.source: advisor-receipt (opt-in) — หลักฐานเป็นไฟล์ใน repo ใต้ docs/api/reviews/
+export const ADVISOR_APPROVAL_REF_KEYS = [
+  'provider', 'seat', 'receipt_path', 'receipt_sha256', 'outbox_path', 'outbox_sha256', 'payload_digest',
+];
 export const EVIDENCE_RECORD_KEYS = [
   'id', 'case_ids', 'scope', 'revision', 'environment', 'build_or_deployment_id', 'observed_at',
   'source_digest', 'meaning_digest', 'test_digest', 'bruno_digest', 'artifact', 'verdict', 'supersedes', 'approval_ref',
@@ -787,6 +791,17 @@ export function validateClaimRefs(split) {
 function validateApprovalRef(ar, label, errors) {
   if (ar === null || typeof ar !== 'object' || Array.isArray(ar)) {
     errors.push(`${label} ต้องเป็น map`);
+    return;
+  }
+  if (ar.provider === 'advisor-receipt') {
+    checkExactKeys(ar, ADVISOR_APPROVAL_REF_KEYS, label, errors);
+    if (typeof ar.seat !== 'string' || !/^[a-z0-9-]+:\S+$/.test(ar.seat)) errors.push(`${label}.seat ต้องเป็น <lane>:<effective_identity>`);
+    for (const k of ['receipt_path', 'outbox_path']) {
+      if (typeof ar[k] !== 'string' || !ar[k].startsWith('docs/api/reviews/') || ar[k].split('/').includes('..')) errors.push(`${label}.${k} ต้องอยู่ใต้ docs/api/reviews/`);
+    }
+    for (const k of ['receipt_sha256', 'outbox_sha256', 'payload_digest']) {
+      if (!isSha256Digest(ar[k]) || ar[k] === null) errors.push(`${label}.${k} ต้องเป็น sha256 digest`);
+    }
     return;
   }
   checkExactKeys(ar, APPROVAL_REF_KEYS, label, errors);
