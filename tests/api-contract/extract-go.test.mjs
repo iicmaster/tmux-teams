@@ -221,6 +221,17 @@ test('config: stack "gin" normalize เป็น go', (t) => {
   assert.equal(extractAll(root).apps[0].routes.length, 12);
 });
 
+test('repoRoot แบบ relative (".") ได้ path ไฟล์เหมือน absolute', (t) => {
+  const root = makeRepo(t);
+  const prev = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(prev));
+  const files = (out) => out.apps[0].routes.flatMap((r) => [r.declarations[0].file, r.handler.file]).sort();
+  const rel = files(extractAll('.'));
+  assert.deepEqual(rel, files(extractAll(root)));
+  assert.ok(rel.includes('main.go') && rel.includes('app/modules/bank/bank.mod.go'), rel.join(','));
+});
+
 test('helpers: gin joinPaths/param template/comment mask', () => {
   assert.equal(ginJoinPaths('/', '/api'), '/api');
   assert.equal(ginJoinPaths('/api/v1', 'admin'), '/api/v1/admin');

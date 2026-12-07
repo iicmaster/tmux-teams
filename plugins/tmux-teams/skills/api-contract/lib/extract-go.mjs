@@ -6,7 +6,7 @@
 //   shortcut: ไม่ทำ interprocedural (เช่น RegisterRoutes(g) ที่ caller ส่ง group มา) — อัปเกรดเมื่อมี repo ที่ทำแบบนั้นจริง
 // - Group var ผูกภายใน top-level func เดียว (ไม่แยก block ซ้อนใน func)
 import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { joinRepoRel, normalizeRelRoot } from './repo-config.mjs';
 import { METHODS } from './endpoint-id.mjs';
 
@@ -275,7 +275,7 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
   const resolvedAppId = appId ?? (relRoot === '.' ? 'api' : relRoot.split('/').pop());
   const appDir = relRoot === '.' ? repoRoot : join(repoRoot, relRoot);
   const files = listGoFiles(appDir).sort().map((abs) => {
-    const rel = joinRepoRel(relRoot, abs.slice(appDir.length + 1).split('\\').join('/'));
+    const rel = joinRepoRel(relRoot, relative(appDir, abs).split(sep).join('/'));
     const code = readFileSync(abs, 'utf8');
     return { abs, rel, code, masked: maskGoStrings(maskGoComments(code)), dir: rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '.' };
   });
