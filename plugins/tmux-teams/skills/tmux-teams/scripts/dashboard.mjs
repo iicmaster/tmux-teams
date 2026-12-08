@@ -704,7 +704,19 @@ code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .section h2{margin:0 0 .85rem;font-size:1.05rem;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:.5rem}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:.85rem}
 .wf-stack{display:flex;flex-direction:column;gap:1rem}
-.diagram-wrap{background:#0b1122;border:1px solid var(--border);border-radius:10px;padding:.65rem;overflow-x:auto}
+.diagram-wrap{background:#0b1122;border:1px solid var(--border);border-radius:10px;padding:.65rem;overflow-x:auto;cursor:zoom-in}
+.zoom-btn{font-size:.76rem;padding:.24rem .6rem;display:inline-flex;align-items:center;gap:.3rem}
+.diagram-modal{position:fixed;inset:0;z-index:9999;display:none;flex-direction:column;background:rgba(7,11,22,.95);backdrop-filter:blur(6px);color:#e2e8f0}
+.diagram-modal.open{display:flex}
+.diagram-modal-bar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.75rem;padding:.75rem 1.25rem;background:#11182c;border-bottom:1px solid rgba(148,163,184,.22)}
+.diagram-modal-title{display:flex;align-items:center;gap:.6rem;font-weight:600;font-size:1rem;flex-wrap:wrap}
+.diagram-modal-controls{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap}
+.diagram-modal-controls .btn{background:#19223b;color:#e2e8f0;border-color:rgba(148,163,184,.28)}
+.diagram-modal-controls .zoom-pct{min-width:3.4rem;text-align:center;font-size:.82rem;font-variant-numeric:tabular-nums;color:#cbd5e1}
+.diagram-stage{flex:1;position:relative;overflow:hidden;cursor:grab;user-select:none;touch-action:none;background:radial-gradient(circle at 1px 1px,rgba(148,163,184,.12) 1px,transparent 0) 0 0/24px 24px #080d1a}
+.diagram-stage.dragging{cursor:grabbing}
+.diagram-canvas{position:absolute;left:0;top:0;transform-origin:0 0}
+.diagram-modal-hint{font-size:.76rem;color:#94a3b8;padding:.4rem 1.25rem;background:#0b1122;border-top:1px solid rgba(148,163,184,.16);display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}
 .card{background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:.9rem 1rem;display:flex;flex-direction:column;gap:.55rem}
 .card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;flex-wrap:wrap}
 .card-title{font-weight:600;font-size:.98rem}
@@ -727,7 +739,95 @@ a.nav-link:hover{text-decoration:underline}
   const esc = (v) => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   const statusClass = (s) => s === 'completed' ? 'good' : (s === 'waiting_human' || s === 'running') ? 'warn' : s === 'blocked' ? 'bad' : 'accent';
   const renderWorkflowDiagramSvg = ${renderWorkflowDiagramSvg.toString()};
+  let latestState = null;
+  let openModalWfId = null;
+  const zoomView = { scale: 1, tx: 0, ty: 0, natW: 800, natH: 300 };
+
+  function applyZoomTransform(){
+    const canvasEl = document.getElementById('diagram-canvas');
+    const pctEl = document.getElementById('zoom-pct');
+    if (canvasEl) {
+      canvasEl.style.transform = 'translate(' + zoomView.tx.toFixed(1) + 'px,' + zoomView.ty.toFixed(1) + 'px) scale(' + zoomView.scale.toFixed(3) + ')';
+    }
+    if (pctEl) {
+      pctEl.textContent = Math.round(zoomView.scale * 100) + '%';
+    }
+  }
+
+  function fitDiagram(){
+    const stage = document.getElementById('diagram-stage');
+    if (!stage || !zoomView.natW || !zoomView.natH) return;
+    const sw = Math.max(240, stage.clientWidth - 48);
+    const sh = Math.max(180, stage.clientHeight - 48);
+    const fit = Math.min(sw / zoomView.natW, sh / zoomView.natH, 2.5);
+    zoomView.scale = Math.max(0.25, fit);
+    zoomView.tx = Math.max(24, (stage.clientWidth - zoomView.natW * zoomView.scale) / 2);
+    zoomView.ty = Math.max(24, (stage.clientHeight - zoomView.natH * zoomView.scale) / 2);
+    applyZoomTransform();
+  }
+
+  function zoomAt(factor, clientX, clientY){
+    const stage = document.getElementById('diagram-stage');
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const px = typeof clientX === 'number' ? clientX - rect.left : rect.width / 2;
+    const py = typeof clientY === 'number' ? clientY - rect.top : rect.height / 2;
+    const nextScale = Math.min(4, Math.max(0.25, zoomView.scale * factor));
+    const ratio = nextScale / zoomView.scale;
+    zoomView.tx = px - (px - zoomView.tx) * ratio;
+    zoomView.ty = py - (py - zoomView.ty) * ratio;
+    zoomView.scale = nextScale;
+    applyZoomTransform();
+  }
+
+  function renderModalDiagram(w, activeNodeId, { refit = false } = {}){
+    const canvas = document.getElementById('diagram-canvas');
+    const titleEl = document.getElementById('diagram-modal-wf');
+    const badgeEl = document.getElementById('diagram-modal-badge');
+    if (!canvas || !w) return;
+    titleEl.textContent = w.id || 'workflow';
+    badgeEl.textContent = w.has_loops
+      ? 'Loopable · ' + w.loop_count + ' bounded loop' + (w.loop_count === 1 ? '' : 's')
+      : 'Linear / DAG · No loops';
+    badgeEl.className = 'pill ' + (w.has_loops ? 'warn' : 'good');
+    canvas.innerHTML = renderWorkflowDiagramSvg(w, { activeNodeId });
+    const svg = canvas.querySelector('svg');
+    if (svg) {
+      const vb = svg.viewBox && svg.viewBox.baseVal;
+      const nw = (vb && vb.width) ? vb.width : Number(svg.getAttribute('width')) || 800;
+      const nh = (vb && vb.height) ? vb.height : Number(svg.getAttribute('height')) || 300;
+      zoomView.natW = nw;
+      zoomView.natH = nh;
+      svg.style.maxWidth = 'none';
+      svg.style.width = nw + 'px';
+      svg.style.height = nh + 'px';
+    }
+    if (refit) fitDiagram();
+    else applyZoomTransform();
+  }
+
+  function openDiagramModal(wfId){
+    if (!latestState) return;
+    const w = (latestState.workflows || []).find((x) => x.id === wfId);
+    if (!w) return;
+    openModalWfId = wfId;
+    const modal = document.getElementById('diagram-modal');
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+    const activeRun = (latestState.runs || []).find((r) => (r.status === 'running' || r.status === 'waiting_human') && r.workflow_id === wfId);
+    renderModalDiagram(w, activeRun ? activeRun.current_node : null, { refit: true });
+  }
+
+  function closeDiagramModal(){
+    openModalWfId = null;
+    const modal = document.getElementById('diagram-modal');
+    if (!modal) return;
+    modal.classList.remove('open');
+    modal.setAttribute('aria-hidden', 'true');
+  }
+
   function render(state){
+    latestState = state;
     document.getElementById('proj-title').textContent = state.project_id || 'tmux-teams';
     document.getElementById('mode-pill').textContent = 'mode: ' + (state.mode || 'unconfigured');
     document.getElementById('proj-path').textContent = state.project_root || '';
@@ -768,8 +868,13 @@ a.nav-link:hover{text-decoration:underline}
           const cycles = (w.bounded_cycles || []).length > 0
             ? '<div class="subpath">Bounded loops: ' + esc(w.bounded_cycles.join(' | ')) + '</div>'
             : '<div class="subpath">Forward-only path (no backward retry cycles)</div>';
-          return '<div class="card"><div class="card-head"><div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap"><span class="card-title">' + esc(w.id) + '</span>' + topoBadge + '</div><span class="pill accent">' + esc(w.mode) + ' · ' + esc(w.node_count) + ' nodes · ' + esc(w.edge_count ?? 0) + ' edges</span></div><div class="subpath">entry: <code>' + esc(w.entry) + '</code> · worktree: <code>' + esc(w.worktree_policy) + '</code></div><div class="diagram-wrap">' + diagramSvg + '</div>' + cycles + '</div>';
+          return '<div class="card"><div class="card-head"><div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap"><span class="card-title">' + esc(w.id) + '</span>' + topoBadge + '</div><div style="display:flex;align-items:center;gap:.45rem;flex-wrap:wrap"><span class="pill accent">' + esc(w.mode) + ' · ' + esc(w.node_count) + ' nodes · ' + esc(w.edge_count ?? 0) + ' edges</span><button class="btn zoom-btn" type="button" data-zoom-wf="' + esc(w.id) + '" title="Open fullscreen interactive zoom viewer">&#x26F6; Fullscreen</button></div></div><div class="subpath">entry: <code>' + esc(w.entry) + '</code> · worktree: <code>' + esc(w.worktree_policy) + '</code></div><div class="diagram-wrap" data-zoom-wf="' + esc(w.id) + '" title="Click to zoom fullscreen">' + diagramSvg + '</div>' + cycles + '</div>';
         }).join('');
+
+    if (openModalWfId) {
+      const openWf = (state.workflows || []).find((x) => x.id === openModalWfId);
+      if (openWf) renderModalDiagram(openWf, activeByWf[openWf.id] || null, { refit: false });
+    }
 
     const subEl = document.getElementById('subagents-list');
     subEl.innerHTML = (state.subagents || []).length === 0
@@ -805,6 +910,55 @@ a.nav-link:hover{text-decoration:underline}
 
   const initial = JSON.parse(document.getElementById('initial-state').textContent);
   render(initial);
+
+  document.getElementById('workflows-list').addEventListener('click', (ev) => {
+    const trigger = ev.target && ev.target.closest ? ev.target.closest('[data-zoom-wf]') : null;
+    if (trigger) openDiagramModal(trigger.getAttribute('data-zoom-wf'));
+  });
+  document.getElementById('zoom-in-btn').addEventListener('click', () => zoomAt(1.25));
+  document.getElementById('zoom-out-btn').addEventListener('click', () => zoomAt(0.8));
+  document.getElementById('zoom-fit-btn').addEventListener('click', fitDiagram);
+  document.getElementById('zoom-reset-btn').addEventListener('click', () => {
+    const stage = document.getElementById('diagram-stage');
+    zoomView.scale = 1;
+    zoomView.tx = Math.max(24, (stage.clientWidth - zoomView.natW) / 2);
+    zoomView.ty = Math.max(24, (stage.clientHeight - zoomView.natH) / 2);
+    applyZoomTransform();
+  });
+  document.getElementById('zoom-close-btn').addEventListener('click', closeDiagramModal);
+
+  const stageEl = document.getElementById('diagram-stage');
+  let dragState = null;
+  stageEl.addEventListener('wheel', (ev) => {
+    if (!openModalWfId) return;
+    ev.preventDefault();
+    zoomAt(ev.deltaY < 0 ? 1.14 : 0.88, ev.clientX, ev.clientY);
+  }, { passive: false });
+  stageEl.addEventListener('pointerdown', (ev) => {
+    if (!openModalWfId || ev.button !== 0) return;
+    dragState = { x: ev.clientX, y: ev.clientY, tx: zoomView.tx, ty: zoomView.ty };
+    stageEl.classList.add('dragging');
+    if (stageEl.setPointerCapture) stageEl.setPointerCapture(ev.pointerId);
+  });
+  stageEl.addEventListener('pointermove', (ev) => {
+    if (!dragState) return;
+    zoomView.tx = dragState.tx + (ev.clientX - dragState.x);
+    zoomView.ty = dragState.ty + (ev.clientY - dragState.y);
+    applyZoomTransform();
+  });
+  const endDrag = () => {
+    dragState = null;
+    stageEl.classList.remove('dragging');
+  };
+  stageEl.addEventListener('pointerup', endDrag);
+  stageEl.addEventListener('pointercancel', endDrag);
+  document.addEventListener('keydown', (ev) => {
+    if (!openModalWfId) return;
+    if (ev.key === 'Escape') closeDiagramModal();
+    else if (ev.key === '+' || ev.key === '=') zoomAt(1.2);
+    else if (ev.key === '-') zoomAt(0.83);
+    else if (ev.key === '0') fitDiagram();
+  });
 
   const liveBadge = document.getElementById('live-badge');
   const isHttp = location.protocol === 'http:' || location.protocol === 'https:';
@@ -885,6 +1039,29 @@ ${css}
     <h2><span>Subagents (Persona + Skills &amp; Scripts)</span></h2>
     <div id="subagents-list" class="grid"></div>
   </section>
+</div>
+<div id="diagram-modal" class="diagram-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-label="Fullscreen workflow diagram viewer">
+  <div class="diagram-modal-bar">
+    <div class="diagram-modal-title">
+      <span id="diagram-modal-wf">workflow</span>
+      <span id="diagram-modal-badge" class="pill accent">diagram</span>
+    </div>
+    <div class="diagram-modal-controls">
+      <button id="zoom-out-btn" class="btn" type="button" title="Zoom out (-)">−</button>
+      <span id="zoom-pct" class="zoom-pct">100%</span>
+      <button id="zoom-in-btn" class="btn" type="button" title="Zoom in (+)">+</button>
+      <button id="zoom-fit-btn" class="btn" type="button" title="Fit to screen (0)">Fit</button>
+      <button id="zoom-reset-btn" class="btn" type="button" title="Actual size">100%</button>
+      <button id="zoom-close-btn" class="btn" type="button" title="Close (Esc)">✕ Close</button>
+    </div>
+  </div>
+  <div id="diagram-stage" class="diagram-stage">
+    <div id="diagram-canvas" class="diagram-canvas"></div>
+  </div>
+  <div class="diagram-modal-hint">
+    <span>Drag to pan · Scroll wheel to zoom · Keys: + / − / 0 (Fit) / Esc (Close)</span>
+    <span>tmux-teams interactive workflow viewer</span>
+  </div>
 </div>
 <script id="initial-state" type="application/json">${serializedState}</script>
 <script>${clientScript}</script>

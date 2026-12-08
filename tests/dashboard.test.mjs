@@ -110,6 +110,13 @@ test('renderDashboardHtml and startDashboardServer serve live state and escape X
     assert.doesNotMatch(html, /<\/script><script>alert\(1\)/)
     assert.match(html, /tmux-teams Live Dashboard/)
     assert.match(html, /bmad-dev/)
+    assert.match(html, /id="diagram-modal"/)
+    assert.match(html, /id="zoom-in-btn"/)
+    assert.match(html, /id="zoom-out-btn"/)
+    assert.match(html, /id="zoom-fit-btn"/)
+    assert.match(html, /id="zoom-reset-btn"/)
+    assert.match(html, /id="zoom-close-btn"/)
+    assert.match(html, /data-zoom-wf/)
 
     const { htmlPath } = writeDashboardSnapshot(repo)
     assert.equal(existsSync(htmlPath), true)
