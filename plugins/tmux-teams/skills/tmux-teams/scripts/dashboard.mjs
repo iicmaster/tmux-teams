@@ -770,6 +770,12 @@ code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .kpi-sub{font-size:.82rem;color:var(--muted)}
 .section{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:1.1rem 1.25rem}
 .section h2{margin:0 0 .85rem;font-size:1.05rem;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:.5rem}
+.section-toggle{list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:.75rem;font-size:1.05rem;font-weight:600;user-select:none}
+.section-toggle::-webkit-details-marker{display:none}
+.section-toggle-left{display:flex;align-items:center;gap:.5rem}
+.section-caret{display:inline-block;transition:transform .16s ease-out;color:var(--muted);font-size:.9rem}
+details.collapsible[open] .section-caret{transform:rotate(90deg)}
+details.collapsible[open] .section-toggle{margin-bottom:.85rem}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:.85rem}
 .wf-stack{display:flex;flex-direction:column;gap:1rem}
 .kanban-board{display:grid;grid-template-columns:minmax(240px,1fr) minmax(460px,2.15fr) minmax(240px,1fr);gap:1rem;align-items:start}
@@ -915,11 +921,17 @@ a.nav-link:hover{text-decoration:underline}
     document.getElementById('kpi-wf').textContent = String(c.workflows ?? 0);
     const loopWf = c.loopable_workflows ?? 0;
     const dagWf = c.dag_workflows ?? 0;
-    document.getElementById('kpi-wf-sub').textContent = (c.workflows ?? 0) === 0
+    const wfSummaryText = (c.workflows ?? 0) === 0
       ? 'none configured'
       : loopWf + ' loopable · ' + dagWf + ' DAG (no loops)';
+    document.getElementById('kpi-wf-sub').textContent = wfSummaryText;
+    const wfSecCount = document.getElementById('wf-section-count');
+    if (wfSecCount) wfSecCount.textContent = String(c.workflows ?? 0) + ' (' + wfSummaryText + ')';
     document.getElementById('kpi-sub').textContent = String(c.unique_subagents ?? 0);
-    document.getElementById('kpi-sub-sub').textContent = (c.subagent_files ?? 0) + ' files across ' + ((c.harnesses || []).join(', ') || 'no harness');
+    const subSummaryText = (c.subagent_files ?? 0) + ' files across ' + ((c.harnesses || []).join(', ') || 'no harness');
+    document.getElementById('kpi-sub-sub').textContent = subSummaryText;
+    const subSecCount = document.getElementById('sub-section-count');
+    if (subSecCount) subSecCount.textContent = String(c.unique_subagents ?? 0) + ' (' + subSummaryText + ')';
     document.getElementById('kpi-runs').textContent = String(c.tasks_total ?? c.runs_total ?? 0);
     document.getElementById('kpi-runs-sub').textContent =
       (c.tasks_todo ?? 0) + ' todo · ' + (c.tasks_doing ?? 0) + ' doing · ' + (c.tasks_done ?? 0) + ' done';
@@ -1165,15 +1177,21 @@ ${css}
     </div>
   </section>
 
-  <section class="section">
-    <h2><span>Workflows (Flowchart Diagrams)</span></h2>
+  <details id="workflows-section" class="section collapsible">
+    <summary class="section-toggle">
+      <span class="section-toggle-left"><span class="section-caret" aria-hidden="true">&#x25B8;</span><span>Workflows (Flowchart Diagrams)</span></span>
+      <span id="wf-section-count" class="pill accent">${state.counts.workflows}</span>
+    </summary>
     <div id="workflows-list" class="wf-stack"></div>
-  </section>
+  </details>
 
-  <section class="section">
-    <h2><span>Subagents (Persona + Skills &amp; Scripts)</span></h2>
+  <details id="subagents-section" class="section collapsible">
+    <summary class="section-toggle">
+      <span class="section-toggle-left"><span class="section-caret" aria-hidden="true">&#x25B8;</span><span>Subagents (Persona + Skills &amp; Scripts)</span></span>
+      <span id="sub-section-count" class="pill accent">${state.counts.unique_subagents}</span>
+    </summary>
     <div id="subagents-list" class="grid"></div>
-  </section>
+  </details>
 </div>
 <div id="diagram-modal" class="diagram-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-label="Fullscreen workflow diagram viewer">
   <div class="diagram-modal-bar">

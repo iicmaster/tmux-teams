@@ -362,5 +362,7 @@ test('collectDashboardState builds 3-column Kanban (Todo specs, Doing live runs,
     assert.match(html, /id="kanban-todo"/)
     assert.match(html, /id="kanban-doing"/)
     assert.match(html, /id="kanban-done"/)
+    assert.match(html, /<details id="workflows-section" class="section collapsible">/)
+    assert.match(html, /<details id="subagents-section" class="section collapsible">/)
   })
 })
