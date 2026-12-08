@@ -5,7 +5,7 @@
 // Run: node --test
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, realpathSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, realpathSync, symlinkSync } from 'node:fs'
 import { spawnSync, execFileSync } from 'node:child_process'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = join(dirname(realpathSync(fileURLToPath(import.meta.url))), '..')
 const SCRIPT = join(ROOT, 'plugins/tmux-teams/skills/handoff/scripts/validate.mjs')
-const HEAD = '### [PM] state 2026-12-08\n'
+const BLOCK = '### [PM] state 2026-12-08\n'
+const HEAD = '## 1. READ THIS FIRST\nCurrent state.\n\n' + BLOCK
 
 const sized = (n) => {
   const line = 'x'.repeat(99) + '\n'
@@ -54,7 +55,7 @@ test('GREEN: a 30 KB file passes; exactly 49,152 bytes passes with a target warn
 })
 
 test('RED/GREEN: READ THIS FIRST is ten lines, hard limit', () => {
-  const body = (n) => HEAD + '## 1. READ THIS FIRST\n' + 'line\n'.repeat(n) + '## 2. Next\n'
+  const body = (n) => BLOCK + '## 1. READ THIS FIRST\n' + 'line\n'.repeat(n) + '## 2. Next\n'
   const red = run(body(11))
   assert.equal(red.code, 1, red.out)
   assert.match(red.out, /READ THIS FIRST is 11 lines/)
@@ -62,7 +63,7 @@ test('RED/GREEN: READ THIS FIRST is ten lines, hard limit', () => {
 })
 
 test('RED/GREEN: READ THIS FIRST is 2 KiB, hard limit', () => {
-  const red = run(HEAD + '## 1. READ THIS FIRST\n' + 'z'.repeat(2100) + '\n## 2. Next\n')
+  const red = run(BLOCK + '## 1. READ THIS FIRST\n' + 'z'.repeat(2100) + '\n## 2. Next\n')
   assert.equal(red.code, 1, red.out)
   assert.match(red.out, /READ THIS FIRST is 1 lines \/ 2100 bytes/)
 })
@@ -91,9 +92,57 @@ test('GREEN: a git-ignored sidecar that is absent here warns instead of failing'
     writeFileSync(join(dir, 'HANDOFF.md'), HEAD + '### [PM] state → sidecar: .local/pm.md\n')
     const r = spawnSync(process.execPath, [SCRIPT, join(dir, 'HANDOFF.md')], { encoding: 'utf8' })
     assert.equal(r.status, 0, r.stdout)
-    assert.match(r.stdout, /WARN line 2: pointer .local\/pm.md is machine-local/)
+    assert.match(r.stdout, /WARN line 5: pointer .local\/pm\.md is machine-local/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('RED: missing READ THIS FIRST section is refused', () => {
+  const r = run(BLOCK + '## 2. STATE\nok\n')
+  assert.equal(r.code, 1, r.out)
+  assert.match(r.out, /FAIL missing required `READ THIS FIRST` section/)
+})
+
+test('RED: pointer escaping --root via traversal or absolute path is refused', () => {
+  const parent = mkdtempSync(join(tmpdir(), 'handoff-escape-'))
+  try {
+    const outside = join(parent, 'outside.md')
+    writeFileSync(outside, 'secret\n')
+    const rootDir = join(parent, 'repo')
+    mkdirSync(rootDir, { recursive: true })
+    writeFileSync(
+      join(rootDir, 'HANDOFF.md'),
+      HEAD +
+        '### [PR] escape rel → archived 2026-12-08: ../outside.md\n' +
+        `### [PR] escape abs → archived 2026-12-08: ${outside}\n`
+    )
+    const r = spawnSync(process.execPath, [SCRIPT, join(rootDir, 'HANDOFF.md')], { encoding: 'utf8' })
+    assert.equal(r.status, 1, r.stdout + r.stderr)
+    assert.match(r.stdout, /FAIL line 5: pointer escapes --root: \.\.\/outside\.md/)
+    assert.match(r.stdout, /FAIL line 6: pointer escapes --root: /)
+  } finally {
+    rmSync(parent, { recursive: true, force: true })
+  }
+})
+
+test('RED: pointer escaping --root via symlink is refused', () => {
+  const parent = mkdtempSync(join(tmpdir(), 'handoff symlink '))
+  try {
+    const outside = join(parent, 'outside.md')
+    writeFileSync(outside, 'secret\n')
+    const rootDir = join(parent, 'repo')
+    mkdirSync(join(rootDir, 'docs/history'), { recursive: true })
+    symlinkSync(outside, join(rootDir, 'docs/history/escape.md'))
+    writeFileSync(
+      join(rootDir, 'HANDOFF.md'),
+      HEAD + '### [PR] escape sym → archived 2026-12-08: docs/history/escape.md\n'
+    )
+    const r = spawnSync(process.execPath, [SCRIPT, join(rootDir, 'HANDOFF.md')], { encoding: 'utf8' })
+    assert.equal(r.status, 1, r.stdout + r.stderr)
+    assert.match(r.stdout, /FAIL line 5: pointer escapes --root via symlink: docs\/history\/escape\.md/)
+  } finally {
+    rmSync(parent, { recursive: true, force: true })
   }
 })
 

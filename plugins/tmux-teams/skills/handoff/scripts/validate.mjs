@@ -15,7 +15,7 @@
 // exit 0 = valid (warnings allowed) · 1 = invalid · 2 = operational (unreadable file)
 import { readFileSync, existsSync, realpathSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { dirname, resolve, join } from 'node:path'
+import { dirname, resolve, join, relative, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const CEILING = 49152
@@ -26,6 +26,11 @@ export const RTF_BYTES = 2048
 const HEADING = /^#{1,6} /
 const TAG_HEADING = /^### \[[^\]\s]+\] \S/
 const POINTER = /^### \[[^\]\s]+\] .+ → (?:archived \d{4}-\d{2}-\d{2}|sidecar): (\S+)\s*$/
+
+const isInsideRoot = (base, target) => {
+  const rel = relative(base, target)
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
 
 const gitIgnored = (root, rel) => {
   try {
@@ -40,15 +45,22 @@ const gitIgnored = (root, rel) => {
 export function check (buf, { root, exists = (rel) => existsSync(join(root, rel)), ignored = (rel) => gitIgnored(root, rel) } = {}) {
   const errors = []
   const warnings = []
+  const absRoot = resolve(root ?? '.')
+  let realRoot = absRoot
+  try {
+    realRoot = realpathSync(absRoot)
+  } catch {}
   if (buf.length > CEILING) {
     errors.push(`size ${buf.length} bytes is over the ${CEILING}-byte ceiling — rotate superseded blocks to docs/history/handoff-archive-YYYYMMDD.md, then write smaller`)
   } else if (buf.length > TARGET) {
     warnings.push(`size ${buf.length} bytes is over the ${TARGET}-byte target — rotate before the next write`)
   }
   const lines = buf.toString('utf8').split('\n')
+  let hasReadThisFirst = false
   lines.forEach((line, i) => {
     const n = i + 1
     if (HEADING.test(line) && /READ THIS FIRST/i.test(line)) {
+      hasReadThisFirst = true
       const body = []
       for (const next of lines.slice(i + 1)) {
         if (HEADING.test(next)) break
@@ -67,12 +79,28 @@ export function check (buf, { root, exists = (rel) => existsSync(join(root, rel)
       const m = POINTER.exec(line)
       if (!m) {
         errors.push(`line ${n}: a pointer is \`### [<tag>] <what> → archived YYYY-MM-DD: <path>\` or \`→ sidecar: <path>\``)
-      } else if (!exists(m[1])) {
-        if (ignored(m[1])) warnings.push(`line ${n}: pointer ${m[1]} is machine-local (git-ignored) and absent here`)
-        else errors.push(`line ${n}: pointer resolves to nothing: ${m[1]}`)
+      } else {
+        const target = resolve(absRoot, m[1])
+        if (isAbsolute(m[1]) || !isInsideRoot(absRoot, target)) {
+          errors.push(`line ${n}: pointer escapes --root: ${m[1]}`)
+        } else if (!exists(m[1])) {
+          if (ignored(m[1])) warnings.push(`line ${n}: pointer ${m[1]} is machine-local (git-ignored) and absent here`)
+          else errors.push(`line ${n}: pointer resolves to nothing: ${m[1]}`)
+        } else {
+          let realTarget = null
+          try {
+            realTarget = realpathSync(target)
+          } catch {}
+          if (realTarget && !isInsideRoot(realRoot, realTarget)) {
+            errors.push(`line ${n}: pointer escapes --root via symlink: ${m[1]}`)
+          }
+        }
       }
     }
   })
+  if (!hasReadThisFirst) {
+    errors.push('missing required `READ THIS FIRST` section')
+  }
   return { errors, warnings }
 }
 
