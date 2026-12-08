@@ -78,11 +78,25 @@ export function buildAgentDispatchEnv(agentSpec, baseEnv = process.env) {
     env.ACP_MODEL = qualified
     env.ACP_EXPECT_MODEL = qualified
     adapterArg = 'claude'
+  } else if (agentSpec.adapter === 'claude') {
+    const claudeAlias = agentSpec.model.startsWith('claude-opus')
+      ? 'opus'
+      : agentSpec.model.startsWith('claude-sonnet')
+        ? 'sonnet'
+        : agentSpec.model.startsWith('claude-haiku')
+          ? 'haiku'
+          : null
+    if (claudeAlias) {
+      env.ANTHROPIC_MODEL = agentSpec.model
+      env.ACP_MODEL = claudeAlias
+      env.ACP_EXPECT_MODEL = claudeAlias
+    } else {
+      env.ACP_MODEL = agentSpec.model
+      env.ACP_EXPECT_MODEL = agentSpec.model
+    }
   } else {
     env.ACP_MODEL = agentSpec.model
-    env.ACP_EXPECT_MODEL = agentSpec.adapter === 'claude' && agentSpec.model.startsWith('claude-opus')
-      ? 'opus'
-      : agentSpec.model
+    env.ACP_EXPECT_MODEL = agentSpec.model
   }
 
   if (agentSpec.adapter === 'codex' && !env.CODEX_PATH) {

@@ -523,6 +523,16 @@ test('buildAgentDispatchEnv resolves CODEX_PATH / AGY_BIN and strips AGY reasoni
     assert.equal(ocRes.env.ACP_MODEL, 'opencode/deepseek-v4.1-flash-free')
     assert.equal(ocRes.env.ACP_EXPECT_MODEL, 'opencode/deepseek-v4.1-flash-free')
     assert.match(ocRes.env.ACP_CMD, /^npx -y /)
+
+    const claudeRes = buildAgentDispatchEnv(
+      { adapter: 'claude', model: 'claude-opus-5-5', execution_mode: 'read-only' },
+      { PATH: binDir },
+    )
+    assert.equal(claudeRes.adapterArg, 'claude')
+    assert.equal(claudeRes.env.ANTHROPIC_MODEL, 'claude-opus-5-5')
+    assert.equal(claudeRes.env.ACP_MODEL, 'opus')
+    assert.equal(claudeRes.env.ACP_EXPECT_MODEL, 'opus')
+    assert.equal(claudeRes.env.ACP_PERMISSIONS, 'deny')
   } finally {
     rmSync(binDir, { recursive: true, force: true })
   }
