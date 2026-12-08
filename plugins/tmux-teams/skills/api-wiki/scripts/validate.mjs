@@ -421,6 +421,12 @@ export function defaultGitOps(repoRoot) {
       return entries;
     },
     readFileAtCommit: (relPath, commit) => git(['show', `${commit}:./${relPath.replace(/\\/g, '/')}`]),
+    // ไบต์ดิบของ blob (advisor-receipt ผูก sha256 ของไบต์) — null = ไม่มีที่ commit นั้น
+    readFileBytesAtCommit: (relPath, commit) => {
+      const res = spawnSync('git', ['-C', repoRoot, 'show', `${commit}:./${relPath.replace(/\\/g, '/')}`], { maxBuffer: 32 * 1024 * 1024 });
+      return res.status === 0 ? res.stdout : null;
+    },
+    commitExists: (sha) => git(['cat-file', '-e', `${sha}^{commit}`]) !== null,
     readFileAtCommitTop: (topRelPath, commit) => git(['show', `${commit}:${topRelPath.replace(/\\/g, '/')}`]),
   };
 }
@@ -735,10 +741,20 @@ export async function runValidation(options = {}) {
   };
   const verifyApproval = async (args) => {
     if (approvalSource === 'advisor-receipt') {
+      // หลักฐานต้อง commit ที่ HEAD และ working tree ต้องไม่ต่าง — ไม่อ่านที่ reviewed_commit
+      // เพราะ outbox ถูกเขียนหลัง commit ที่รีวิว · gitOps ไม่รองรับ = ตรวจไม่ได้ (UNVERIFIED)
+      const canGit = typeof gitOps.readFileBytesAtCommit === 'function' && typeof gitOps.commitExists === 'function';
       return deps.verifyAdvisorApproval({
         ...args,
         policy: advisorPolicy,
-        readFile: (rel) => deps.readReviewFile(repoRoot, rel),
+        readFile: canGit ? (rel) => {
+          const worktree = deps.readReviewFile(repoRoot, rel);
+          const committed = gitOps.readFileBytesAtCommit(rel, 'HEAD');
+          if (committed == null) throw new Error(`${rel} ไม่ได้ commit ที่ HEAD`);
+          if (!Buffer.from(committed).equals(worktree)) throw new Error(`${rel} ใน working tree ต่างจากที่ commit ที่ HEAD`);
+          return Buffer.from(committed);
+        } : null,
+        commitExists: canGit ? (sha) => gitOps.commitExists(sha) : null,
       });
     }
     if (approvalSource !== 'github') {

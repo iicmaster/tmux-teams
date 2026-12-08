@@ -67,6 +67,7 @@ function world({ zone = 2, seat = SEAT, receipt = {}, receiptMutate, outbox = {}
       policy: { zones: { 2: { seats: seats ?? [SEAT] }, 3: { seats: seats ?? [SEAT3, SEAT] } } },
       zone2History: history,
       readFile: (rel) => readReviewFile(repo, rel),
+      commitExists: () => true,
     },
   };
 }
@@ -283,4 +284,18 @@ test('advisor r2: receipt key เกิน / ขาดหนึ่ง key / ช�
     assert.equal(r.status, 'INVALID_APPROVAL');
     assert.match(reasonsOf(r), re);
   }
+});
+
+// ---- regression จาก luna r3 (0394906) ----------------------------------------------
+
+test('advisor r3: reviewed_commit ไม่มีใน repo → INVALID_APPROVAL; ไม่มี git ให้ตรวจ → APPROVAL_UNVERIFIED', async () => {
+  const missing = world();
+  missing.args.commitExists = () => false;
+  const r = await verifyAdvisorApproval(missing.args);
+  assert.equal(r.status, 'INVALID_APPROVAL');
+  assert.match(reasonsOf(r), /ไม่มีอยู่จริงใน repo/);
+  const noGit = world();
+  delete noGit.args.commitExists;
+  const u = await verifyAdvisorApproval(noGit.args);
+  assert.equal(u.status, 'APPROVAL_UNVERIFIED');
 });

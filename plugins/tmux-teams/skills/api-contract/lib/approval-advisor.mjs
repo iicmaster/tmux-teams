@@ -73,13 +73,17 @@ export function parseOutbox(text) {
  * @param {object|null} p.approvalRef {provider, seat, receipt_path, receipt_sha256, outbox_path, outbox_sha256, payload_digest}
  * @param {{zones: {'2': {seats: string[]}, '3': {seats: string[]}}}} p.policy
  * @param {Array<{seat?: string}>} p.zone2History
- * @param {Function} p.readFile (relPath) → Buffer (throw = ไฟล์ไม่มี/ไม่ปลอดภัย)
+ * @param {Function} p.readFile (relPath) → Buffer ของไฟล์ที่ commit ที่ HEAD (throw = ไม่ได้ commit/dirty/ไม่ปลอดภัย)
+ * @param {Function} p.commitExists (sha) → boolean ว่า reviewed_commit มีใน repo (ไม่ตรวจ ancestry — squash merge)
  */
 export async function verifyAdvisorApproval({
-  zone, expected, currentDigests, approvalRef, policy, zone2History = [], readFile,
+  zone, expected, currentDigests, approvalRef, policy, zone2History = [], readFile, commitExists,
 }) {
   if (!approvalRef || typeof approvalRef !== 'object') {
     return { status: 'NONE', reasons: ['ไม่มี approval_ref'], verified: false };
+  }
+  if (typeof readFile !== 'function' || typeof commitExists !== 'function') {
+    return { status: 'APPROVAL_UNVERIFIED', reasons: ['ไม่มี git สำหรับตรวจหลักฐาน advisor-receipt (readFile/commitExists)'], verified: false };
   }
   if (approvalRef.provider !== ADVISOR_PROVIDER) {
     return { status: 'INVALID_APPROVAL', reasons: [`approval_ref.provider=${approvalRef.provider} แต่ policy กำหนด approval.source: ${ADVISOR_PROVIDER}`], verified: false };
@@ -143,6 +147,8 @@ export async function verifyAdvisorApproval({
     }
     if (!FULL_SHA_RE.test(String(expected.reviewed_commit))) {
       reasons.push(`reviewed_commit ต้องเป็น SHA 40 หลักตัวพิมพ์เล็กในโหมด advisor-receipt (${expected.reviewed_commit})`);
+    } else if (!commitExists(expected.reviewed_commit)) {
+      reasons.push(`reviewed_commit ${expected.reviewed_commit} ไม่มีอยู่จริงใน repo`);
     }
     if (ob.reviewedHead.length !== 1 || !FULL_SHA_RE.test(ob.reviewedHead[0]) || ob.reviewedHead[0] !== expected.reviewed_commit) {
       reasons.push(`REVIEWED_HEAD ของ outbox (${ob.reviewedHead.join(',') || 'ไม่มี'}) ไม่ตรง reviewed_commit (${expected.reviewed_commit})`);

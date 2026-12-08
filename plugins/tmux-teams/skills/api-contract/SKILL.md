@@ -74,7 +74,7 @@ approval:
 
 หลักฐานต่อการรับรอง = สองไฟล์ที่ **commit อยู่ใน repo ใต้ `docs/api/reviews/`** (ไม่อ่าน `.tmux-teams/` หรือ `.mailbox-out/` ของเครื่อง):
 
-1. receipt `acp-session-receipt.v1` ของ `acp-companion.mjs` (คัดลอกทั้งไฟล์ทุก byte)
+1. receipt `acp-session-receipt.v1` ของ `acp-companion.mjs` (คัดลอกทั้งไฟล์ทุก byte แล้ว commit)
 2. outbox ของ advisor ที่มีบรรทัด `REVIEWED_HEAD: <sha 40 หลัก>`, `VERDICT: APPROVE|ACCEPT`, `PAYLOAD_DIGEST: <payload_digest จาก scripts/payload.mjs>` อย่างละหนึ่งบรรทัด และบรรทัดสุดท้าย `TEAM_DONE <task_id ของ receipt>` — brief ของ advisor ต้องสั่งให้เขียน `PAYLOAD_DIGEST` นี้
 
 `approval_ref` ใน Certification/Evidence (ลำดับ key ตายตัว):
@@ -90,7 +90,7 @@ approval_ref:
   payload_digest: sha256:<payload_digest>
 ```
 
-`lib/approval-advisor.mjs` ตรวจ: sha256 ของสองไฟล์ตรง ref · ไฟล์เป็น regular file ใต้ `docs/api/reviews/` โดยทุก component ของ path ไม่ใช่ symlink และ realpath อยู่ใต้ realpath ของ `docs/api/reviews/` · receipt schema v1 + `task_id` เป็น string ไม่ว่าง + `identity_status: matched` + `operation_outcome: succeeded` · `<worker>:<effective_identity>` = `seat` และอยู่ใน `zoneN_seats` · ต้องมี `TEAM_DONE` ที่ผูก `task_id` · `reviewed_commit` และ `REVIEWED_HEAD` เป็น SHA 40 หลักตัวพิมพ์เล็กและเท่ากัน (โหมด github คงกติกาเดิม) · `PAYLOAD_DIGEST` และ `payload_digest` = payload ที่ต้องเซ็น · VERDICT อยู่ใน APPROVE/ACCEPT — ข้อใดไม่ผ่าน = `INVALID_APPROVAL`; digest เปลี่ยนหลังรับรอง = `STALE` ตามเดิม · ref แบบ advisor ภายใต้ policy github = `INVALID_APPROVAL` (กัน downgrade/สลับแหล่ง)
+`lib/approval-advisor.mjs` ตรวจ: ไบต์ของสองไฟล์อ่านจาก git ที่ **HEAD** (ไม่ใช่ที่ `reviewed_commit` เพราะ outbox เขียนหลัง commit ที่รีวิว) — untracked/staged/ไม่ commit หรือ working tree ต่างจาก HEAD = `INVALID_APPROVAL` (gitOps ไม่มีให้ตรวจ = `APPROVAL_UNVERIFIED`) · sha256 ของสองไฟล์ตรง ref · ไฟล์เป็น regular file ใต้ `docs/api/reviews/` โดยทุก component ของ path ไม่ใช่ symlink และ realpath อยู่ใต้ realpath ของ `docs/api/reviews/` · receipt ผ่าน `validateReceiptValue` ของ `skills/tmux-teams/scripts/acp-receipt-schema.mjs` (schema ชุดเดียวกับที่ acp-companion ใช้เขียน: key ครบไม่เกิน ชนิด และ invariant ของ receipt ที่สำเร็จ) + `task_id` เป็น string ไม่ว่าง + `identity_status: matched` + `operation_outcome: succeeded` · `<worker>:<effective_identity>` = `seat` และอยู่ใน `zoneN_seats` · ต้องมี `TEAM_DONE` ที่ผูก `task_id` · `reviewed_commit` และ `REVIEWED_HEAD` เป็น SHA 40 หลักตัวพิมพ์เล็กและเท่ากัน และ `reviewed_commit` ต้องมีอยู่จริงใน repo (`git cat-file -e <sha>^{commit}`) — **ไม่ตรวจ ancestry** กับ HEAD เพราะ squash merge ทำให้ commit ที่รีวิวไม่อยู่ในสายของ main (โหมด github คงกติกาเดิม) · `PAYLOAD_DIGEST` และ `payload_digest` = payload ที่ต้องเซ็น · VERDICT อยู่ใน APPROVE/ACCEPT — ข้อใดไม่ผ่าน = `INVALID_APPROVAL`; digest เปลี่ยนหลังรับรอง = `STALE` ตามเดิม · ref แบบ advisor ภายใต้ policy github = `INVALID_APPROVAL` (กัน downgrade/สลับแหล่ง)
 
 **Separation of duties:** เทียบ seat โดยตัด `[effort]` ท้ายออก (`codex:gpt-6-luna[max]` กับ `codex:gpt-6-luna[high]` = ผู้เซ็นเดียวกัน) แทน `node_id`; model ต่างกันใน lane เดียวกันนับเป็นอิสระ
 
