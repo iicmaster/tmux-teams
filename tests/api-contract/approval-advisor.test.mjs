@@ -299,3 +299,16 @@ test('advisor r3: reviewed_commit ไม่มีใน repo → INVALID_APPROVA
   const u = await verifyAdvisorApproval(noGit.args);
   assert.equal(u.status, 'APPROVAL_UNVERIFIED');
 });
+
+test('acp-receipt-schema: ค่าคงที่ที่ใช้ตรวจ receipt ไม่ drift จาก acp-companion.mjs', () => {
+  const dir = new URL('../../plugins/tmux-teams/skills/tmux-teams/scripts/', import.meta.url);
+  const companion = fs.readFileSync(new URL('acp-companion.mjs', dir), 'utf8');
+  const schema = fs.readFileSync(new URL('acp-receipt-schema.mjs', dir), 'utf8');
+  for (const name of ['ID_RE', 'SESSION_ID_RE', 'DIGEST_RE', 'INHERIT_ACCOUNT_DEFAULT', 'MAX_WORKER', 'MAX_SESSION_ID', 'MAX_RECEIPT_TEXT']) {
+    const theirs = companion.match(new RegExp(`^const ${name} = (.+)$`, 'm'));
+    const ours = schema.match(new RegExp(`^export const ${name} = (.+)$`, 'm'));
+    assert.ok(theirs && ours, `${name} ต้องประกาศทั้งสองไฟล์`);
+    assert.equal(ours[1], theirs[1], `${name} drift`);
+  }
+  assert.doesNotMatch(companion, /^function validateReceiptValue/m, 'validator ต้องมีชุดเดียวใน acp-receipt-schema.mjs');
+});

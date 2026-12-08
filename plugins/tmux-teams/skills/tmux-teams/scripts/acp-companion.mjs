@@ -36,7 +36,6 @@ import { fileURLToPath } from 'node:url'
 // same gate the runner does rather than keeping a private copy of the policy.
 import { appendEvent } from './ledger-writer.mjs'
 import {
-  ID_RE, SESSION_ID_RE, DIGEST_RE, INHERIT_ACCOUNT_DEFAULT, MAX_WORKER, MAX_SESSION_ID, MAX_RECEIPT_TEXT,
   RECEIPT_SCHEMA, RECEIPT_SCHEMA_VERSION, RECEIPT_IDENTITY_STATUSES, exactKeys, validateReceiptValue,
 } from './acp-receipt-schema.mjs'
 
@@ -46,6 +45,11 @@ if (!agentName || !cwd || !taskId || !briefFile) {
   process.exit(2)
 }
 
+// acp-receipt-schema.mjs มีสำเนาของค่าเหล่านี้ — tests/api-contract/approval-advisor.test.mjs ตรวจว่าไม่ drift
+const ID_RE = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/
+const SESSION_ID_RE = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/
+const DIGEST_RE = /^sha256:[0-9a-f]{64}$/
+const INHERIT_ACCOUNT_DEFAULT = 'inherit-account-default'
 if (!ID_RE.test(taskId)) {
   console.error(`invalid task id "${taskId}" — 1-64 chars, alphanumeric/_/-, starts alphanumeric or _`)
   process.exit(2)
@@ -351,8 +355,10 @@ const configuredTestSnapshotBudget = Number(process.env.ACP_TEST_SNAPSHOT_BUDGET
 const snapshotByteBudget = Number.isFinite(configuredTestSnapshotBudget) && configuredTestSnapshotBudget > 0
   ? Math.min(MAX_SNAPSHOT_BYTES, configuredTestSnapshotBudget)
   : MAX_SNAPSHOT_BYTES
+const MAX_WORKER = 64
 const MAX_DISPATCH_ID = 64
 const MAX_SPAWN_NONCE = 64
+const MAX_SESSION_ID = 128
 const MAX_MODEL = 128
 const MAX_REASONING_EFFORT = 64
 const MAX_TERMINATION_REASON = 64
@@ -383,6 +389,7 @@ const MAX_PLAN_ENTRIES = 32
 const MAX_DIGEST_INPUT = 16 * 1024
 const MAX_TOOL_UPDATE_COUNT = 1_000_000
 const MAX_RECEIPT_BYTES = 32 * 1024
+const MAX_RECEIPT_TEXT = 256
 const MAX_PROFILE_BYTES = 64 * 1024
 const MAX_EXECUTABLE_BYTES = 512 * 1024 * 1024
 const CODEX_ADAPTER_PACKAGE_SPEC = '@agentclientprotocol/codex-acp@2.7.0'
