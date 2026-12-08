@@ -169,6 +169,28 @@ test('RED: missing git-ignored leaf behind an out-of-root symlinked parent is re
   }
 })
 
+test('RED: chained dangling symlinks fail closed on pointer containment', () => {
+  const parent = mkdtempSync(join(tmpdir(), 'handoff-symchain-'))
+  try {
+    const rootDir = join(parent, 'repo')
+    mkdirSync(rootDir, { recursive: true })
+    execFileSync('git', ['init', '-q', rootDir])
+    writeFileSync(join(rootDir, '.gitignore'), '.local/\n')
+    symlinkSync('../outside/not-created', join(rootDir, '.hop'))
+    symlinkSync('.hop', join(rootDir, '.local'))
+    writeFileSync(
+      join(rootDir, 'HANDOFF.md'),
+      HEAD + '### [PM] escape symchain → sidecar: .local/missing.md\n'
+    )
+    const r = spawnSync(process.execPath, [SCRIPT, join(rootDir, 'HANDOFF.md')], { encoding: 'utf8' })
+    assert.equal(r.status, 1, r.stdout + r.stderr)
+    assert.match(r.stdout, /FAIL line 5: pointer escapes --root via symlink: \.local\/missing\.md/)
+    assert.doesNotMatch(r.stdout, /WARN/)
+  } finally {
+    rmSync(parent, { recursive: true, force: true })
+  }
+})
+
 test('GREEN: valid in-root names starting with two dots (..cache) are accepted, and check(buf) works without root option', async () => {
   const r = run(HEAD + '### [PR] cache → archived 2026-12-08: ..cache/item.md\n', { '..cache/item.md': 'ok\n' })
   assert.equal(r.code, 0, r.out)

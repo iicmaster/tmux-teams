@@ -13,7 +13,7 @@
 //      a missing path that git ignores is a machine-local sidecar: warned, not failed
 //
 // exit 0 = valid (warnings allowed) · 1 = invalid · 2 = operational (unreadable file)
-import { readFileSync, existsSync, realpathSync, lstatSync, readlinkSync } from 'node:fs'
+import { readFileSync, existsSync, realpathSync, lstatSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, resolve, join, relative, isAbsolute, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -45,18 +45,14 @@ const escapesViaSymlink = (absRoot, realRoot, target) => {
       st = lstatSync(cur)
     } catch {}
     if (st) {
-      let realCur = null
+      let realCur
       try {
         realCur = realpathSync(cur)
       } catch {
-        if (st.isSymbolicLink()) {
-          try {
-            realCur = resolve(dirname(cur), readlinkSync(cur))
-          } catch {}
-        }
+        return true
       }
       const inside = cur === target ? isInsideRoot : isInsideOrEqual
-      return Boolean(realCur && !inside(realRoot, realCur))
+      return !inside(realRoot, realCur)
     }
     if (cur === absRoot || dirname(cur) === cur) return false
     cur = dirname(cur)
