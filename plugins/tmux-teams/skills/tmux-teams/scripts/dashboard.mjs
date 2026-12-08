@@ -14,6 +14,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { KANIT_FONT_CSS } from '../assets/kanit/kanit-embedded.mjs'
+import { SHADCN_HTML_CSS } from '../assets/shadcn-html/shadcn-embedded.mjs'
 import {
   readAgentRunLedger,
   summarizeAgentRuns,
@@ -746,76 +747,62 @@ export function renderDashboardHtml(state) {
     .replace(/&/g, '\\u0026')
 
   const css = `
-:root{color-scheme:dark light;--bg:#0b1020;--surface:#131a2d;--surface2:#19223b;--border:rgba(148,163,184,.2);--text:#e2e8f0;--muted:#94a3b8;--accent:#38bdf8;--good:#34d399;--warn:#fbbf24;--bad:#f87171;--purple:#a78bfa}
-@media(prefers-color-scheme:light){:root{--bg:#f8fafc;--surface:#ffffff;--surface2:#f1f5f9;--border:rgba(15,23,42,.12);--text:#0f172a;--muted:#475569;--accent:#0284c7;--good:#059669;--warn:#d97706;--bad:#dc2626;--purple:#7c3aed}}
+:root{--font-sans:"Kanit",ui-sans-serif,system-ui,-apple-system,sans-serif;--status-good:oklch(0.527 0.154 150.069);--status-warn:oklch(0.646 0.172 67.3);--status-bad:oklch(0.577 0.245 27.325);--status-accent:oklch(0.546 0.245 262.881)}
+.dark{--status-good:oklch(0.765 0.177 163.223);--status-warn:oklch(0.828 0.189 84.429);--status-bad:oklch(0.704 0.191 22.216);--status-accent:oklch(0.746 0.16 232.661)}
 *{box-sizing:border-box}
-body{margin:0;padding:1.5rem;font-family:"Kanit",ui-sans-serif,system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);line-height:1.45}
-code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+body{margin:0;padding:1.5rem;font-family:var(--font-sans);background:var(--background);color:var(--foreground);line-height:1.45}
+code,pre{font-family:var(--font-mono);font-size:.92em}
 .wrap{max-width:1280px;margin:0 auto;display:flex;flex-direction:column;gap:1.25rem}
-.topbar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:1rem;padding:1rem 1.25rem;background:var(--surface);border:1px solid var(--border);border-radius:14px}
-.title-group h1{margin:0;font-size:1.35rem;font-weight:600;display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
-.subpath{font-size:.82rem;color:var(--muted);word-break:break-all;margin-top:.2rem}
+.topbar-inner{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:1rem;padding:1.1rem 1.35rem}
+.title-group h1{margin:0;font-size:1.35rem;font-weight:600;display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;letter-spacing:-0.01em}
+.subpath{font-size:.82rem;color:var(--muted-foreground);word-break:break-all;margin-top:.2rem}
 .controls{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
-.pill{display:inline-flex;align-items:center;gap:.35rem;font-size:.78rem;padding:.24rem .62rem;border-radius:999px;border:1px solid var(--border);background:var(--surface2);font-weight:500}
-.pill.good{border-color:color-mix(in srgb,var(--good) 45%,transparent);color:var(--good)}
-.pill.warn{border-color:color-mix(in srgb,var(--warn) 45%,transparent);color:var(--warn)}
-.pill.bad{border-color:color-mix(in srgb,var(--bad) 45%,transparent);color:var(--bad)}
-.pill.accent{border-color:color-mix(in srgb,var(--accent) 45%,transparent);color:var(--accent)}
-.btn{cursor:pointer;font:inherit;font-size:.82rem;padding:.35rem .8rem;border-radius:8px;border:1px solid var(--border);background:var(--surface2);color:var(--text)}
-.btn:hover{border-color:var(--accent)}
+.badge[data-tone="good"]{background:color-mix(in oklch,var(--status-good) 14%,transparent);border-color:color-mix(in oklch,var(--status-good) 40%,transparent);color:var(--status-good)}
+.badge[data-tone="warn"]{background:color-mix(in oklch,var(--status-warn) 14%,transparent);border-color:color-mix(in oklch,var(--status-warn) 40%,transparent);color:var(--status-warn)}
+.badge[data-tone="bad"]{background:color-mix(in oklch,var(--status-bad) 14%,transparent);border-color:color-mix(in oklch,var(--status-bad) 40%,transparent);color:var(--status-bad)}
+.badge[data-tone="accent"]{background:color-mix(in oklch,var(--status-accent) 14%,transparent);border-color:color-mix(in oklch,var(--status-accent) 40%,transparent);color:var(--status-accent)}
+.badge.tag{padding:.05rem .45rem;font-size:.72rem;line-height:1.25rem;border-radius:var(--radius-sm)}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.9rem}
-.kpi{padding:1rem 1.15rem;background:var(--surface);border:1px solid var(--border);border-radius:14px}
-.kpi-label{font-size:.8rem;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
-.kpi-val{font-size:2rem;font-weight:600;line-height:1.15;margin:.25rem 0}
-.kpi-sub{font-size:.82rem;color:var(--muted)}
-.section{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:1.1rem 1.25rem}
-.section h2{margin:0 0 .85rem;font-size:1.05rem;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:.5rem}
-.section-toggle{list-style:none;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:.75rem;font-size:1.05rem;font-weight:600;user-select:none}
-.section-toggle::-webkit-details-marker{display:none}
-.section-toggle-left{display:flex;align-items:center;gap:.5rem}
-.section-caret{display:inline-block;transition:transform .16s ease-out;color:var(--muted);font-size:.9rem}
-details.collapsible[open] .section-caret{transform:rotate(90deg)}
-details.collapsible[open] .section-toggle{margin-bottom:.85rem}
+.kpi-card .card-content{padding:1rem 1.2rem}
+.section-header{flex-direction:row;align-items:center;justify-content:space-between;gap:.75rem;padding:1.15rem 1.35rem 0}
+.section-header .card-title{font-size:1.05rem}
+.section-content{padding:1rem 1.35rem 1.35rem}
+.collapsible.card{border-radius:var(--radius-xl)}
+.collapsible-trigger{padding:.95rem 1.35rem;font-size:1.02rem;font-weight:600;gap:.7rem;background:transparent;border:0;text-align:left}
+.collapsible-meta{margin-left:auto;display:inline-flex;align-items:center;gap:.45rem;flex-wrap:wrap}
+.collapsible-content{padding:.15rem 1.35rem 1.35rem;color:var(--card-foreground)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:.85rem}
 .wf-stack{display:flex;flex-direction:column;gap:1rem}
 .kanban-board{display:grid;grid-template-columns:minmax(240px,1fr) minmax(460px,2.15fr) minmax(240px,1fr);gap:1rem;align-items:start}
 @media(max-width:1080px){.kanban-board{grid-template-columns:1fr}}
-.kanban-col{background:rgba(15,23,42,.35);border:1px solid var(--border);border-radius:12px;padding:.85rem;display:flex;flex-direction:column;gap:.7rem;min-height:140px;min-width:0}
-@media(prefers-color-scheme:light){.kanban-col{background:var(--surface2)}}
-.kanban-col-head{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding-bottom:.45rem;border-bottom:1px solid var(--border)}
-.kanban-col-title{font-weight:600;font-size:.92rem;letter-spacing:.02em;display:flex;align-items:center;gap:.4rem}
+.kanban-col{background:var(--muted);border:1px solid var(--border);border-radius:var(--radius-lg);padding:.85rem;display:flex;flex-direction:column;gap:.7rem;min-height:140px;min-width:0}
+.kanban-col-head{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding-bottom:.5rem;border-bottom:1px solid var(--border)}
+.kanban-col-title{font-weight:600;font-size:.92rem;letter-spacing:.01em;display:flex;align-items:center;gap:.4rem}
 .kanban-items{display:flex;flex-direction:column;gap:.65rem;min-width:0}
-.todo-card,.done-card,.doing-wf-card{background:var(--surface2);border:1px solid var(--border);border-radius:11px;padding:.8rem .9rem;display:flex;flex-direction:column;gap:.45rem;min-width:0}
-.doing-wf-card{border-color:color-mix(in srgb,var(--warn) 40%,var(--border))}
-.done-card{border-color:color-mix(in srgb,var(--good) 32%,var(--border))}
-.diagram-wrap{background:#0b1122;border:1px solid var(--border);border-radius:10px;padding:.65rem;overflow-x:auto;cursor:zoom-in}
-.zoom-btn{font-size:.76rem;padding:.24rem .6rem;display:inline-flex;align-items:center;gap:.3rem}
-.diagram-modal{position:fixed;inset:0;z-index:9999;display:none;flex-direction:column;background:rgba(7,11,22,.95);backdrop-filter:blur(6px);color:#e2e8f0}
-.diagram-modal.open{display:flex}
-.diagram-modal-bar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.75rem;padding:.75rem 1.25rem;background:#11182c;border-bottom:1px solid rgba(148,163,184,.22)}
-.diagram-modal-title{display:flex;align-items:center;gap:.6rem;font-weight:600;font-size:1rem;flex-wrap:wrap}
-.diagram-modal-controls{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap}
-.diagram-modal-controls .btn{background:#19223b;color:#e2e8f0;border-color:rgba(148,163,184,.28)}
-.diagram-modal-controls .zoom-pct{min-width:3.4rem;text-align:center;font-size:.82rem;font-variant-numeric:tabular-nums;color:#cbd5e1}
-.diagram-stage{flex:1;position:relative;overflow:hidden;cursor:grab;user-select:none;touch-action:none;background:radial-gradient(circle at 1px 1px,rgba(148,163,184,.12) 1px,transparent 0) 0 0/24px 24px #080d1a}
-.diagram-stage.dragging{cursor:grabbing}
-.diagram-canvas{position:absolute;left:0;top:0;transform-origin:0 0}
-.diagram-modal-hint{font-size:.76rem;color:#94a3b8;padding:.4rem 1.25rem;background:#0b1122;border-top:1px solid rgba(148,163,184,.16);display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}
-.card{background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:.9rem 1rem;display:flex;flex-direction:column;gap:.55rem;min-width:0}
+.task-card,.subagent-card,.workflow-card{padding:.9rem 1rem;display:flex;flex-direction:column;gap:.55rem;min-width:0;border-radius:var(--radius-lg)}
+.doing-wf-card{border-color:color-mix(in oklch,var(--status-warn) 45%,var(--border))}
+.done-card{border-color:color-mix(in oklch,var(--status-good) 38%,var(--border))}
 .card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;flex-wrap:wrap;min-width:0}
 .card-head>*{min-width:0;max-width:100%}
-.card-title{font-weight:600;font-size:.98rem;overflow-wrap:anywhere;word-break:break-word;min-width:0}
-.tags{display:flex;flex-wrap:wrap;gap:.32rem}
-.tag{font-size:.74rem;padding:.15rem .48rem;border-radius:6px;background:rgba(148,163,184,.12);border:1px solid var(--border)}
-.script-list{margin:0;padding-left:1.05rem;font-size:.8rem;color:var(--muted)}
+.task-card .card-title,.subagent-card .card-title,.workflow-card .card-title{font-weight:600;font-size:.96rem;overflow-wrap:anywhere;word-break:break-word;min-width:0}
+.tags{display:flex;flex-wrap:wrap;gap:.35rem}
+.diagram-wrap{background:#0b1122;border:1px solid var(--border);border-radius:var(--radius-md);padding:.65rem;overflow-x:auto;cursor:zoom-in}
+dialog.dialog#diagram-modal[open]{display:flex;flex-direction:column;height:calc(100vh - 2.5rem);overflow:hidden}
+.diagram-modal-bar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.75rem;padding:.75rem 1.25rem;background:var(--card);color:var(--card-foreground);border-bottom:1px solid var(--border)}
+.diagram-modal-title{display:flex;align-items:center;gap:.6rem;font-weight:600;font-size:1rem;flex-wrap:wrap}
+.diagram-modal-controls{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap}
+.diagram-modal-controls .zoom-pct{min-width:3.4rem;text-align:center;font-size:.82rem;font-variant-numeric:tabular-nums;color:var(--muted-foreground)}
+.diagram-stage{flex:1;position:relative;overflow:hidden;cursor:grab;user-select:none;touch-action:none;background:radial-gradient(circle at 1px 1px,rgba(148,163,184,.14) 1px,transparent 0) 0 0/24px 24px #080d1a}
+.diagram-stage.dragging{cursor:grabbing}
+.diagram-canvas{position:absolute;left:0;top:0;transform-origin:0 0}
+.diagram-modal-hint{font-size:.76rem;color:var(--muted-foreground);padding:.45rem 1.25rem;background:var(--card);border-top:1px solid var(--border);display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+.script-list{margin:0;padding-left:1.05rem;font-size:.8rem;color:var(--muted-foreground)}
 .script-list li{margin:.2rem 0}
-.script-list code{color:var(--text)}
-.run-card{background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:.9rem 1rem;margin-bottom:.7rem}
-.run-card:last-child{margin-bottom:0}
-.hop-list{margin:.45rem 0 0;padding-left:1.1rem;font-size:.82rem;color:var(--muted)}
-.empty{color:var(--muted);font-size:.9rem;padding:.5rem 0}
-.cmd-box{margin-top:.45rem;padding:.45rem .65rem;background:var(--bg);border:1px solid var(--border);border-radius:8px;font-size:.78rem;overflow-x:auto}
-a.nav-link{font-size:.8rem;color:var(--accent);text-decoration:none}
+.script-list code{color:var(--foreground)}
+.hop-list{margin:.4rem 0 0;padding-left:1.1rem;font-size:.82rem;color:var(--muted-foreground)}
+.empty{color:var(--muted-foreground);font-size:.9rem;padding:.5rem 0}
+.cmd-box{margin-top:.35rem;padding:.45rem .65rem;background:var(--muted);color:var(--foreground);border:1px solid var(--border);border-radius:var(--radius-md);font-size:.78rem;overflow-x:auto}
+a.nav-link{font-size:.8rem;color:var(--status-accent);text-decoration:none}
 a.nav-link:hover{text-decoration:underline}
 `.trim()
 
@@ -827,6 +814,25 @@ a.nav-link:hover{text-decoration:underline}
   let latestState = null;
   let openModalWfId = null;
   const zoomView = { scale: 1, tx: 0, ty: 0, natW: 800, natH: 300 };
+
+  function syncThemeButton(){
+    const btn = document.getElementById('theme-toggle-btn');
+    if (!btn) return;
+    const isDark = document.documentElement.classList.contains('dark');
+    btn.textContent = isDark ? '☀ Light' : '☾ Dark';
+    btn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+  }
+
+  const themeBtn = document.getElementById('theme-toggle-btn');
+  if (themeBtn) {
+    syncThemeButton();
+    themeBtn.addEventListener('click', () => {
+      const nextDark = !document.documentElement.classList.contains('dark');
+      document.documentElement.classList.toggle('dark', nextDark);
+      try { localStorage.setItem('tmux-teams-theme', nextDark ? 'dark' : 'light'); } catch {}
+      syncThemeButton();
+    });
+  }
 
   function applyZoomTransform(){
     const canvasEl = document.getElementById('diagram-canvas');
@@ -874,7 +880,9 @@ a.nav-link:hover{text-decoration:underline}
     badgeEl.textContent = w.has_loops
       ? 'Loopable · ' + w.loop_count + ' bounded loop' + (w.loop_count === 1 ? '' : 's')
       : 'Linear / DAG · No loops';
-    badgeEl.className = 'pill ' + (w.has_loops ? 'warn' : 'good');
+    badgeEl.className = 'badge';
+    badgeEl.setAttribute('data-variant', 'outline');
+    badgeEl.setAttribute('data-tone', w.has_loops ? 'warn' : 'good');
     canvas.innerHTML = renderWorkflowDiagramSvg(w, { activeNodeId });
     const svg = canvas.querySelector('svg');
     if (svg) {
@@ -897,8 +905,13 @@ a.nav-link:hover{text-decoration:underline}
     if (!w) return;
     openModalWfId = wfId;
     const modal = document.getElementById('diagram-modal');
-    modal.classList.add('open');
-    modal.setAttribute('aria-hidden', 'false');
+    if (modal) {
+      if (typeof modal.showModal === 'function') {
+        if (!modal.open) modal.showModal();
+      } else {
+        modal.setAttribute('open', '');
+      }
+    }
     const activeRun = (latestState.runs || []).find((r) => (r.status === 'running' || r.status === 'waiting_human') && r.workflow_id === wfId);
     renderModalDiagram(w, activeNodeOverride || (activeRun ? activeRun.current_node : null), { refit: true });
   }
@@ -907,8 +920,11 @@ a.nav-link:hover{text-decoration:underline}
     openModalWfId = null;
     const modal = document.getElementById('diagram-modal');
     if (!modal) return;
-    modal.classList.remove('open');
-    modal.setAttribute('aria-hidden', 'true');
+    if (typeof modal.close === 'function') {
+      if (modal.open) modal.close();
+    } else {
+      modal.removeAttribute('open');
+    }
   }
 
   function render(state){
@@ -953,13 +969,13 @@ a.nav-link:hover{text-decoration:underline}
       : state.workflows.map((w) => {
           const hasLoops = Boolean(w.has_loops);
           const topoBadge = hasLoops
-            ? '<span class="pill warn">Loopable · ' + esc(w.loop_count) + ' bounded loop' + (w.loop_count === 1 ? '' : 's') + '</span>'
-            : '<span class="pill good">Linear / DAG · No loops</span>';
+            ? '<span class="badge" data-variant="outline" data-tone="warn">Loopable · ' + esc(w.loop_count) + ' bounded loop' + (w.loop_count === 1 ? '' : 's') + '</span>'
+            : '<span class="badge" data-variant="outline" data-tone="good">Linear / DAG · No loops</span>';
           const diagramSvg = renderWorkflowDiagramSvg(w, { activeNodeId: activeByWf[w.id] || null });
           const cycles = (w.bounded_cycles || []).length > 0
             ? '<div class="subpath">Bounded loops: ' + esc(w.bounded_cycles.join(' | ')) + '</div>'
             : '<div class="subpath">Forward-only path (no backward retry cycles)</div>';
-          return '<div class="card"><div class="card-head"><div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap"><span class="card-title">' + esc(w.id) + '</span>' + topoBadge + '</div><div style="display:flex;align-items:center;gap:.45rem;flex-wrap:wrap"><span class="pill accent">' + esc(w.mode) + ' · ' + esc(w.node_count) + ' nodes · ' + esc(w.edge_count ?? 0) + ' edges</span><button class="btn zoom-btn" type="button" data-zoom-wf="' + esc(w.id) + '" title="Open fullscreen interactive zoom viewer">&#x26F6; Fullscreen</button></div></div><div class="subpath">entry: <code>' + esc(w.entry) + '</code> · worktree: <code>' + esc(w.worktree_policy) + '</code></div><div class="diagram-wrap" data-zoom-wf="' + esc(w.id) + '" title="Click to zoom fullscreen">' + diagramSvg + '</div>' + cycles + '</div>';
+          return '<div class="card workflow-card"><div class="card-head"><div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap"><span class="card-title">' + esc(w.id) + '</span>' + topoBadge + '</div><div style="display:flex;align-items:center;gap:.45rem;flex-wrap:wrap"><span class="badge" data-variant="outline" data-tone="accent">' + esc(w.mode) + ' · ' + esc(w.node_count) + ' nodes · ' + esc(w.edge_count ?? 0) + ' edges</span><button class="btn" data-variant="outline" data-size="xs" type="button" data-zoom-wf="' + esc(w.id) + '" title="Open fullscreen interactive zoom viewer">&#x26F6; Fullscreen</button></div></div><div class="subpath">entry: <code>' + esc(w.entry) + '</code> · worktree: <code>' + esc(w.worktree_policy) + '</code></div><div class="diagram-wrap" data-zoom-wf="' + esc(w.id) + '" title="Click to zoom fullscreen">' + diagramSvg + '</div>' + cycles + '</div>';
         }).join('');
 
     if (openModalWfId) {
@@ -971,14 +987,14 @@ a.nav-link:hover{text-decoration:underline}
     subEl.innerHTML = (state.subagents || []).length === 0
       ? '<div class="empty">No subagents installed in this project yet.</div>'
       : state.subagents.map((s) => {
-          const harnesses = (s.harnesses || []).map((h) => '<span class="tag">' + esc(h) + '</span>').join('');
-          const skills = (s.skills || []).map((sk) => '<span class="tag">' + esc(sk) + '</span>').join('');
+          const harnesses = (s.harnesses || []).map((h) => '<span class="badge tag" data-variant="secondary">' + esc(h) + '</span>').join('');
+          const skills = (s.skills || []).map((sk) => '<span class="badge tag" data-variant="secondary">' + esc(sk) + '</span>').join('');
           const scripts = (s.scripts || []).map((sc) => '<li><code>' + esc(sc.id) + '</code> (<code>' + esc(sc.path) + '</code>) — ' + esc(sc.purpose) + '</li>').join('');
-          return '<div class="card"><div class="card-head"><div><div class="card-title">' + esc(s.name) + ' — ' + esc(s.title) + '</div><div class="subpath"><code>' + esc(s.id) + '</code></div></div><span class="pill ' + (s.capability === 'write' ? 'warn' : 'accent') + '">' + esc(s.capability) + '</span></div>'
+          return '<div class="card subagent-card"><div class="card-head"><div><div class="card-title">' + esc(s.name) + ' — ' + esc(s.title) + '</div><div class="subpath"><code>' + esc(s.id) + '</code></div></div><span class="badge" data-variant="outline" data-tone="' + (s.capability === 'write' ? 'warn' : 'accent') + '">' + esc(s.capability) + '</span></div>'
             + '<div style="font-size:.82rem">' + esc(s.description) + '</div>'
-            + '<div><div class="kpi-label">Harnesses (' + esc((s.files || []).length) + ' files)</div><div class="tags">' + harnesses + '</div></div>'
-            + (skills ? '<div><div class="kpi-label">Skills</div><div class="tags">' + skills + '</div></div>' : '')
-            + (scripts ? '<div><div class="kpi-label">Scripts</div><ul class="script-list">' + scripts + '</ul></div>' : '')
+            + '<div><div class="statistic-title">Harnesses (' + esc((s.files || []).length) + ' files)</div><div class="tags">' + harnesses + '</div></div>'
+            + (skills ? '<div><div class="statistic-title">Skills</div><div class="tags">' + skills + '</div></div>' : '')
+            + (scripts ? '<div><div class="statistic-title">Scripts</div><ul class="script-list">' + scripts + '</ul></div>' : '')
             + '</div>';
         }).join('');
 
@@ -996,8 +1012,8 @@ a.nav-link:hover{text-decoration:underline}
 
     document.getElementById('kanban-todo').innerHTML = (kanban.todo || []).length === 0
       ? '<div class="empty">No queued specs. Run <code>/task-add "..."</code> to queue work.</div>'
-      : kanban.todo.map((t) => '<div class="todo-card">'
-          + '<div class="card-head"><div class="card-title">' + esc(t.title) + '</div><span class="pill accent">' + esc(t.workflow_hint || 'party-auto') + '</span></div>'
+      : kanban.todo.map((t) => '<div class="card task-card todo-card">'
+          + '<div class="card-head"><div class="card-title">' + esc(t.title) + '</div><span class="badge" data-variant="outline" data-tone="accent">' + esc(t.workflow_hint || 'party-auto') + '</span></div>'
           + '<div class="subpath"><code>' + esc(t.spec_path) + '</code></div>'
           + '<div class="cmd-box">Run: <code>/task-run ' + esc(t.spec_path) + '</code></div>'
           + '</div>').join('');
@@ -1015,10 +1031,10 @@ a.nav-link:hover{text-decoration:underline}
             ? '<div class="diagram-wrap" data-zoom-wf="' + esc(wfObj.id) + '" data-zoom-node="' + esc(r.current_node || '') + '" title="Click to zoom live workflow">' + renderWorkflowDiagramSvg(wfObj, { activeNodeId: r.current_node || null }) + '</div>'
             : '<div class="subpath">Workflow diagram unavailable for <code>' + esc(r.workflow_id || '-') + '</code></div>';
           const zoomBtn = wfObj
-            ? '<button class="btn zoom-btn" type="button" data-zoom-wf="' + esc(wfObj.id) + '" data-zoom-node="' + esc(r.current_node || '') + '">&#x26F6; Fullscreen</button>'
+            ? '<button class="btn" data-variant="outline" data-size="xs" type="button" data-zoom-wf="' + esc(wfObj.id) + '" data-zoom-node="' + esc(r.current_node || '') + '">&#x26F6; Fullscreen</button>'
             : '';
-          return '<div class="doing-wf-card">'
-            + '<div class="card-head"><div><div class="card-title">' + esc(r.token_id) + '</div><div class="subpath"><span class="tag">' + esc(r.workflow_id || '-') + '</span> <span class="tag">active node: <strong>' + esc(r.current_node || '-') + '</strong></span> <span class="tag">hops: ' + esc(r.hops ?? 0) + '</span></div></div><div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap"><span class="pill ' + statusClass(r.status) + '">' + esc(r.status) + '</span>' + zoomBtn + '</div></div>'
+          return '<div class="card task-card doing-wf-card">'
+            + '<div class="card-head"><div><div class="card-title">' + esc(r.token_id) + '</div><div class="tags" style="margin-top:.25rem"><span class="badge tag" data-variant="secondary">' + esc(r.workflow_id || '-') + '</span><span class="badge tag" data-variant="secondary">active node: <strong>' + esc(r.current_node || '-') + '</strong></span><span class="badge tag" data-variant="secondary">hops: ' + esc(r.hops ?? 0) + '</span></div></div><div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap"><span class="badge" data-variant="outline" data-tone="' + statusClass(r.status) + '">' + esc(r.status) + '</span>' + zoomBtn + '</div></div>'
             + (r.prompt ? '<div style="font-size:.82rem">' + esc(r.prompt) + '</div>' : '')
             + (r.spec_path ? '<div class="subpath">spec: <code>' + esc(r.spec_path) + '</code></div>' : '')
             + diagramBlock
@@ -1031,9 +1047,9 @@ a.nav-link:hover{text-decoration:underline}
       ? '<div class="empty">No completed tasks yet.</div>'
       : kanban.done.map((r) => {
           const hops = (r.recent_hops || []).slice(-3).map((h) => '<li>hop ' + esc(h.hop_index) + ' [<code>' + esc(h.node_id) + '</code>] → <strong>' + esc(h.verdict || h.event) + '</strong></li>').join('');
-          return '<div class="done-card">'
-            + '<div class="card-head"><div class="card-title">' + esc(r.token_id) + '</div><span class="pill good">' + esc(r.status) + '</span></div>'
-            + '<div class="tags"><span class="tag">' + esc(r.workflow_id || '-') + '</span><span class="tag">hops: ' + esc(r.hops ?? 0) + '</span></div>'
+          return '<div class="card task-card done-card">'
+            + '<div class="card-head"><div class="card-title">' + esc(r.token_id) + '</div><span class="badge" data-variant="outline" data-tone="good">' + esc(r.status) + '</span></div>'
+            + '<div class="tags"><span class="badge tag" data-variant="secondary">' + esc(r.workflow_id || '-') + '</span><span class="badge tag" data-variant="secondary">hops: ' + esc(r.hops ?? 0) + '</span></div>'
             + (r.prompt ? '<div style="font-size:.82rem">' + esc(r.prompt) + '</div>' : '')
             + (r.spec_path ? '<div class="subpath">spec: <code>' + esc(r.spec_path) + '</code></div>' : '')
             + (r.latest_receipt ? '<div class="subpath">receipt: <code>' + esc(r.latest_receipt) + '</code></div>' : '')
@@ -1060,6 +1076,13 @@ a.nav-link:hover{text-decoration:underline}
     applyZoomTransform();
   });
   document.getElementById('zoom-close-btn').addEventListener('click', closeDiagramModal);
+  const modalEl = document.getElementById('diagram-modal');
+  if (modalEl) {
+    modalEl.addEventListener('close', () => { openModalWfId = null; });
+    modalEl.addEventListener('click', (ev) => {
+      if (ev.target === modalEl) closeDiagramModal();
+    });
+  }
 
   const stageEl = document.getElementById('diagram-stage');
   let dragState = null;
@@ -1104,20 +1127,28 @@ a.nav-link:hover{text-decoration:underline}
       const next = await res.json();
       render(next);
       liveBadge.textContent = 'Live · 2s';
-      liveBadge.className = 'pill good';
+      liveBadge.className = 'badge';
+      liveBadge.setAttribute('data-variant', 'outline');
+      liveBadge.setAttribute('data-tone', 'good');
     } catch {
       liveBadge.textContent = 'Reconnecting…';
-      liveBadge.className = 'pill warn';
+      liveBadge.className = 'badge';
+      liveBadge.setAttribute('data-variant', 'outline');
+      liveBadge.setAttribute('data-tone', 'warn');
     }
   }
   document.getElementById('refresh-btn').addEventListener('click', refresh);
   if (isHttp) {
     liveBadge.textContent = 'Live · 2s';
-    liveBadge.className = 'pill good';
+    liveBadge.className = 'badge';
+    liveBadge.setAttribute('data-variant', 'outline');
+    liveBadge.setAttribute('data-tone', 'good');
     setInterval(refresh, 2000);
   } else {
     liveBadge.textContent = 'Static snapshot';
-    liveBadge.className = 'pill accent';
+    liveBadge.className = 'badge';
+    liveBadge.setAttribute('data-variant', 'outline');
+    liveBadge.setAttribute('data-tone', 'accent');
   }
 })();
 `.trim()
@@ -1127,85 +1158,103 @@ a.nav-link:hover{text-decoration:underline}
     .join('')
 
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escapeHtml(state.project_id)} — tmux-teams Live Dashboard</title>
+<script>(function(){try{var t=localStorage.getItem('tmux-teams-theme');if(t==='light')document.documentElement.classList.remove('dark');else if(t==='dark')document.documentElement.classList.add('dark');}catch(e){}})();</script>
 <style>
 ${KANIT_FONT_CSS}
+${SHADCN_HTML_CSS}
 ${css}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <header class="topbar">
-    <div class="title-group">
-      <h1><span id="proj-title">${escapeHtml(state.project_id)}</span> <span id="mode-pill" class="pill accent">mode: ${escapeHtml(state.mode)}</span></h1>
-      <div id="proj-path" class="subpath">${escapeHtml(state.project_root)}</div>
-    </div>
-    <div class="controls">
-      ${siblingLinks}
-      <span id="live-badge" class="pill accent">Loading…</span>
-      <span id="updated-at" class="subpath">Updated: ${escapeHtml(state.updated_at)}</span>
-      <button id="refresh-btn" class="btn" type="button">Refresh</button>
+  <header class="card topbar">
+    <div class="card-content topbar-inner">
+      <div class="title-group">
+        <h1><span id="proj-title">${escapeHtml(state.project_id)}</span> <span id="mode-pill" class="badge" data-variant="outline" data-tone="accent">mode: ${escapeHtml(state.mode)}</span></h1>
+        <div id="proj-path" class="subpath">${escapeHtml(state.project_root)}</div>
+      </div>
+      <div class="controls">
+        ${siblingLinks}
+        <span id="live-badge" class="badge" data-variant="outline" data-tone="accent">Loading…</span>
+        <span id="updated-at" class="subpath">Updated: ${escapeHtml(state.updated_at)}</span>
+        <button id="theme-toggle-btn" class="btn" data-variant="outline" data-size="sm" type="button" title="Toggle light/dark theme">☀ Light</button>
+        <button id="refresh-btn" class="btn" data-variant="secondary" data-size="sm" type="button">Refresh</button>
+      </div>
     </div>
   </header>
 
   <section class="kpis" aria-label="Project Summary">
-    <div class="kpi"><div class="kpi-label">Workflows</div><div id="kpi-wf" class="kpi-val">${state.counts.workflows}</div><div id="kpi-wf-sub" class="kpi-sub"></div></div>
-    <div class="kpi"><div class="kpi-label">Subagents</div><div id="kpi-sub" class="kpi-val">${state.counts.unique_subagents}</div><div id="kpi-sub-sub" class="kpi-sub"></div></div>
-    <div class="kpi"><div class="kpi-label">Task Board</div><div id="kpi-runs" class="kpi-val">${state.counts.tasks_total ?? state.counts.runs_total}</div><div id="kpi-runs-sub" class="kpi-sub"></div></div>
-    <div class="kpi"><div class="kpi-label">Configured Lanes</div><div id="kpi-lanes" class="kpi-val">${state.counts.configured_agents}</div><div id="kpi-lanes-sub" class="kpi-sub"></div></div>
+    <div class="card kpi-card"><div class="card-content"><div class="statistic"><div class="statistic-title">Workflows</div><div id="kpi-wf" class="statistic-value">${state.counts.workflows}</div><div id="kpi-wf-sub" class="statistic-description"></div></div></div></div>
+    <div class="card kpi-card"><div class="card-content"><div class="statistic"><div class="statistic-title">Subagents</div><div id="kpi-sub" class="statistic-value">${state.counts.unique_subagents}</div><div id="kpi-sub-sub" class="statistic-description"></div></div></div></div>
+    <div class="card kpi-card"><div class="card-content"><div class="statistic"><div class="statistic-title">Task Board</div><div id="kpi-runs" class="statistic-value">${state.counts.tasks_total ?? state.counts.runs_total}</div><div id="kpi-runs-sub" class="statistic-description"></div></div></div></div>
+    <div class="card kpi-card"><div class="card-content"><div class="statistic"><div class="statistic-title">Configured Lanes</div><div id="kpi-lanes" class="statistic-value">${state.counts.configured_agents}</div><div id="kpi-lanes-sub" class="statistic-description"></div></div></div></div>
   </section>
 
-  <section class="section">
-    <h2><span>Task Board (Todo &rarr; Doing &rarr; Done)</span></h2>
-    <div class="kanban-board">
-      <div class="kanban-col">
-        <div class="kanban-col-head"><span class="kanban-col-title">Todo</span><span id="todo-count" class="pill accent">0</span></div>
-        <div id="kanban-todo" class="kanban-items"></div>
+  <section class="card">
+    <div class="card-header section-header">
+      <div>
+        <h2 class="card-title">Task Board (Todo &rarr; Doing &rarr; Done)</h2>
+        <p class="card-description">Queued specs, active live workflow diagram, and completed runs</p>
       </div>
-      <div class="kanban-col">
-        <div class="kanban-col-head"><span class="kanban-col-title">Doing (Live Workflow)</span><span id="doing-count" class="pill warn">0</span></div>
-        <div id="kanban-doing" class="kanban-items"></div>
-      </div>
-      <div class="kanban-col">
-        <div class="kanban-col-head"><span class="kanban-col-title">Done</span><span id="done-count" class="pill good">0</span></div>
-        <div id="kanban-done" class="kanban-items"></div>
+    </div>
+    <div class="card-content section-content">
+      <div class="kanban-board">
+        <div class="kanban-col">
+          <div class="kanban-col-head"><span class="kanban-col-title">Todo</span><span id="todo-count" class="badge" data-variant="outline" data-tone="accent">0</span></div>
+          <div id="kanban-todo" class="kanban-items"></div>
+        </div>
+        <div class="kanban-col">
+          <div class="kanban-col-head"><span class="kanban-col-title">Doing (Live Workflow)</span><span id="doing-count" class="badge" data-variant="outline" data-tone="warn">0</span></div>
+          <div id="kanban-doing" class="kanban-items"></div>
+        </div>
+        <div class="kanban-col">
+          <div class="kanban-col-head"><span class="kanban-col-title">Done</span><span id="done-count" class="badge" data-variant="outline" data-tone="good">0</span></div>
+          <div id="kanban-done" class="kanban-items"></div>
+        </div>
       </div>
     </div>
   </section>
 
-  <details id="workflows-section" class="section collapsible">
-    <summary class="section-toggle">
-      <span class="section-toggle-left"><span class="section-caret" aria-hidden="true">&#x25B8;</span><span>Workflows (Flowchart Diagrams)</span></span>
-      <span id="wf-section-count" class="pill accent">${state.counts.workflows}</span>
+  <details id="workflows-section" class="collapsible card">
+    <summary class="collapsible-trigger">
+      <span>Workflows (Flowchart Diagrams)</span>
+      <span class="collapsible-meta"><span id="wf-section-count" class="badge" data-variant="secondary">${state.counts.workflows}</span></span>
+      <svg class="collapsible-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
     </summary>
-    <div id="workflows-list" class="wf-stack"></div>
+    <div class="collapsible-content">
+      <div id="workflows-list" class="wf-stack"></div>
+    </div>
   </details>
 
-  <details id="subagents-section" class="section collapsible">
-    <summary class="section-toggle">
-      <span class="section-toggle-left"><span class="section-caret" aria-hidden="true">&#x25B8;</span><span>Subagents (Persona + Skills &amp; Scripts)</span></span>
-      <span id="sub-section-count" class="pill accent">${state.counts.unique_subagents}</span>
+  <details id="subagents-section" class="collapsible card">
+    <summary class="collapsible-trigger">
+      <span>Subagents (Persona + Skills &amp; Scripts)</span>
+      <span class="collapsible-meta"><span id="sub-section-count" class="badge" data-variant="secondary">${state.counts.unique_subagents}</span></span>
+      <svg class="collapsible-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
     </summary>
-    <div id="subagents-list" class="grid"></div>
+    <div class="collapsible-content">
+      <div id="subagents-list" class="grid"></div>
+    </div>
   </details>
 </div>
-<div id="diagram-modal" class="diagram-modal" role="dialog" aria-modal="true" aria-hidden="true" aria-label="Fullscreen workflow diagram viewer">
+<dialog id="diagram-modal" class="dialog" data-size="full" aria-label="Fullscreen workflow diagram viewer">
   <div class="diagram-modal-bar">
     <div class="diagram-modal-title">
       <span id="diagram-modal-wf">workflow</span>
-      <span id="diagram-modal-badge" class="pill accent">diagram</span>
+      <span id="diagram-modal-badge" class="badge" data-variant="outline" data-tone="accent">diagram</span>
     </div>
     <div class="diagram-modal-controls">
-      <button id="zoom-out-btn" class="btn" type="button" title="Zoom out (-)">−</button>
+      <button id="zoom-out-btn" class="btn" data-variant="outline" data-size="xs" type="button" title="Zoom out (-)">−</button>
       <span id="zoom-pct" class="zoom-pct">100%</span>
-      <button id="zoom-in-btn" class="btn" type="button" title="Zoom in (+)">+</button>
-      <button id="zoom-fit-btn" class="btn" type="button" title="Fit to screen (0)">Fit</button>
-      <button id="zoom-reset-btn" class="btn" type="button" title="Actual size">100%</button>
-      <button id="zoom-close-btn" class="btn" type="button" title="Close (Esc)">✕ Close</button>
+      <button id="zoom-in-btn" class="btn" data-variant="outline" data-size="xs" type="button" title="Zoom in (+)">+</button>
+      <button id="zoom-fit-btn" class="btn" data-variant="outline" data-size="xs" type="button" title="Fit to screen (0)">Fit</button>
+      <button id="zoom-reset-btn" class="btn" data-variant="outline" data-size="xs" type="button" title="Actual size">100%</button>
+      <button id="zoom-close-btn" class="btn" data-variant="secondary" data-size="xs" type="button" title="Close (Esc)">✕ Close</button>
     </div>
   </div>
   <div id="diagram-stage" class="diagram-stage">
@@ -1215,7 +1264,7 @@ ${css}
     <span>Drag to pan · Scroll wheel to zoom · Keys: + / − / 0 (Fit) / Esc (Close)</span>
     <span>tmux-teams interactive workflow viewer</span>
   </div>
-</div>
+</dialog>
 <script id="initial-state" type="application/json">${serializedState}</script>
 <script>${clientScript}</script>
 </body>
