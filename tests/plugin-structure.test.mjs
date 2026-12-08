@@ -4,7 +4,7 @@
 // with semantic anchors instead of brittle prose regexes.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync, statSync, lstatSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync, lstatSync, readlinkSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -14,8 +14,9 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PLUGIN = join(ROOT, 'plugins/tmux-teams')
 const SKILLS = ['tmux-teams', 'tmux-teams-setup', 'party-mode', 'party-auto', 'party-advise', 'sqthink',
   'graph-setup', 'claude-advisor', 'codex-advisor', 'agy-advisor', 'oc-advisor', 'handoff',
-  'pm-delegation', 'test-quality', 'lane-setup', 'requirement-audit', 'release']
-const RELEASE_VERSION = '0.55.0'
+  'learn', 'pm-delegation', 'test-quality', 'lane-setup', 'requirement-audit', 'release',
+  'api-contract', 'api-wiki']
+const RELEASE_VERSION = '0.58.0'
 // The Stage 1 CLI entry points went on 2026-07-29 and the rest of the phase
 // subsystem — nine scripts, its gate, its store and its exporter — went on
 // 2026-08-02. The note that used to stand here said deleting the remainder
@@ -425,9 +426,12 @@ test('no hardcoded home paths in release-facing files', () => {
   for (const p of [
     '.claude-plugin/marketplace.json',
     'plugins/tmux-teams/.claude-plugin/plugin.json',
+    'plugins/tmux-teams/commands/learn.md',
     'plugins/tmux-teams/commands/mailbox-run.md',
+    'plugins/tmux-teams/skills/learn/SKILL.md',
     'README.md',
     'CLAUDE.md',
+    'CASEBOOK.md',
   ]) {
     assert.doesNotMatch(readText(join(ROOT, p)), /\/(?:home|Users)\/[^/\s]+/,
       `${p}: hardcoded absolute home path`)
@@ -436,9 +440,15 @@ test('no hardcoded home paths in release-facing files', () => {
 
 test('tracked-files policy includes release CI and repository instructions', () => {
   const policy = readText(join(ROOT, 'CLAUDE.md'))
-  for (const tracked of ['`.github/`', '`.claude-plugin/`', '`.gitignore`', '`plugins/`', '`tests/`', '`README.md`', '`CLAUDE.md`', '`ROADMAP.md`']) {
+  for (const tracked of ['`.github/`', '`.claude-plugin/`', '`.gitignore`', '`plugins/`', '`tests/`', '`README.md`', '`CLAUDE.md`', '`AGENTS.md`', '`CASEBOOK.md`', '`ROADMAP.md`']) {
     assert.ok(policy.includes(tracked), `tracked-files policy missing ${tracked}`)
   }
+})
+
+test('AGENTS.md is a relative symlink to CLAUDE.md', () => {
+  const link = join(ROOT, 'AGENTS.md')
+  assert.equal(lstatSync(link).isSymbolicLink(), true, 'AGENTS.md must remain a symlink to CLAUDE.md')
+  assert.equal(readlinkSync(link), 'CLAUDE.md', 'AGENTS.md must be a relative symlink to CLAUDE.md')
 })
 
 test('release docs describe the canonical submodule topology without stale install claims', () => {
@@ -1016,7 +1026,7 @@ test('the tracked top-level entries are exactly the ones this repository declare
     '.claude-plugin', '.github', '.gitignore', 'agent-plugins',
     '.published-RELEASE-PLAN.json', '.published-event-subscriptions.json',
     '.roadmap-published.json',
-    'CLAUDE.md', 'HANDOFF.md', 'README.md', 'RELEASE-PLAN.md', 'ROADMAP.md',
+    'AGENTS.md', 'CASEBOOK.md', 'CLAUDE.md', 'HANDOFF.md', 'README.md', 'RELEASE-PLAN.md', 'ROADMAP.md',
     'plugins', 'scripts', 'tests',
   ].sort()
   const unexpected = actual.filter((e) => !allowed.includes(e))
@@ -1107,5 +1117,271 @@ test('the materialised portable root is self-contained and byte-identical to wha
       'a second run overwrote an existing directory without being asked to')
   } finally {
     rmSync(out, { recursive: true, force: true })
+  }
+})
+
+test('release skill is project-agnostic and preserves review/safety gates', () => {
+  const releaseSkill = readText(join(PLUGIN, 'skills', 'release', 'SKILL.md'))
+  const readme = readText(join(ROOT, 'README.md'))
+
+  // Frontmatter keeps `name: release` and stays project-agnostic.
+  const fm = releaseSkill.match(/^---\n([\s\S]*?)\n---/)
+  assert.ok(fm, 'release/SKILL.md missing frontmatter')
+  assert.match(fm[1], /^name:\s*release$/m, 'release/SKILL.md must keep name: release')
+
+  // Strip the single allowed plugin script path and dispatcher runtime state
+  // directory (`.tmux-teams/`) before checking that `tmux-teams` never leaks
+  // back in as a target project.
+  const withoutPluginArtifacts = releaseSkill
+    .replaceAll('<plugin-root>/skills/tmux-teams/scripts/acp-dispatch.mjs', '<plugin-dispatch-script>')
+    .replaceAll('.tmux-teams/', '<dispatch-state-dir>/')
+  assert.doesNotMatch(withoutPluginArtifacts, /tmux-teams/i,
+    'release/SKILL.md must not hardcode tmux-teams as a target project')
+
+  for (const forbidden of [
+    /plugins\/tmux-teams\//,
+    /\.claude-plugin\/marketplace\.json/,
+    /ROADMAP\.md/,
+    /tests\/plugin-structure\.test\.mjs/,
+    /RELEASE_VERSION/,
+    /\.zcode\b/,
+    /\bMaster\b/,
+    /v0\.51\.0/,
+    /\bgh pr diff\b/,
+    /git diff[^\n]*(?:origin|<base-remote>)\/<default-branch>\.\.HEAD/,
+    /git push[^\n]*--tags/,
+    /gh release create[^\n]*--verify(?:\s|$)/,
+    /\/(?:home|Users)\/[^/\s]+/,
+  ]) {
+    assert.doesNotMatch(releaseSkill, forbidden,
+      `release/SKILL.md must stay project-agnostic and follow safe git/gh flags (matched ${forbidden})`)
+  }
+
+  // Load-bearing workflow, review, and safety gates (covering every I/O Matrix row).
+  assert.match(releaseSkill, /git fetch\s+<base-remote>\s+--tags/,
+    'release/SKILL.md preflight must fetch remote refs and tags from <base-remote>')
+  assert.match(releaseSkill, /git push -u <push-remote> release\/<topic>/,
+    'release/SKILL.md must push the release branch to <push-remote>')
+  assert.match(releaseSkill, /git push <base-remote> "refs\/tags\/<tag>"/,
+    'release/SKILL.md must push the single release tag to <base-remote>')
+  assert.match(releaseSkill, /git checkout <default-branch>[\s\S]*git pull --ff-only <base-remote> <default-branch>/,
+    'release/SKILL.md must explicitly switch to <default-branch> before pulling in the single-worktree path')
+  assert.match(releaseSkill, /git tag\s+--sort=-v:refname/,
+    'release/SKILL.md must inspect latest git tags')
+  assert.match(releaseSkill, /anchor on the latest tag/i,
+    'release/SKILL.md must anchor version selection on the latest git tag when files disagree')
+  assert.match(releaseSkill, /git grep/,
+    'release/SKILL.md must grep for the previous version after bumping')
+  assert.match(releaseSkill, /git worktree list/,
+    'release/SKILL.md must keep git worktree list preflight')
+  assert.match(releaseSkill, /never sweep unrelated files/i,
+    'release/SKILL.md must forbid sweeping unrelated files into a release commit')
+  assert.match(releaseSkill, /refs\/remotes\/\$\{?BASE_REMOTE\}?\/HEAD|refs\/remotes\/<base-remote>\/HEAD/,
+    'release/SKILL.md must detect the default branch dynamically via refs/remotes/<base-remote>/HEAD')
+  assert.match(releaseSkill, /git diff\s+<base-remote>\/<default-branch>\.\.\.HEAD/,
+    'release/SKILL.md must generate the review diff locally via three-dot <base-remote>/<default-branch>...HEAD')
+  assert.match(releaseSkill, /\.git\/info\/exclude/,
+    'release/SKILL.md must isolate .tmux-teams/ and .mailbox-out/ via scratch cwd or .git/info/exclude')
+  assert.match(releaseSkill, /\.mailbox-out\/<task-id>/,
+    'release/SKILL.md must instruct callers to name .mailbox-out/<task-id> in the review brief')
+  assert.match(releaseSkill, /no_outbox[\s\S]*codex-advisor\/SKILL\.md/,
+    'release/SKILL.md must point no_outbox recovery to receipt-backed resume in codex-advisor/SKILL.md')
+  assert.match(releaseSkill, /never auto-push/i,
+    'release/SKILL.md must forbid auto-pushing outside an invoked release')
+  assert.match(releaseSkill, /Invoking `?\/release`?[\s\S]*without stopping to ask permission/i,
+    'release/SKILL.md must state that invoking /release authorizes running through publish without redundant prompts')
+  assert.match(releaseSkill, /codex-advisor\[luna\][^\n]*mandatory review gate/i,
+    'release/SKILL.md must explicitly declare codex-advisor[luna] as the mandatory review gate')
+  assert.match(releaseSkill, /branch protection/i,
+    'release/SKILL.md must account for branch protection on the default branch')
+  assert.match(releaseSkill, /Never\s+force-push\s+or\s+bypass\s+branch\s+protection/i,
+    'release/SKILL.md must forbid force-pushing or bypassing branch protection')
+  assert.match(releaseSkill, /Tag the final release commit on `?<default-branch>`?[\s\S]*post-bump\s+release commit[\s\S]*refs\/tags\//,
+    'release/SKILL.md must explicitly tag the post-bump release commit on <default-branch> and push refs/tags/<tag>')
+  assert.match(releaseSkill, /--verify-tag/,
+    'release/SKILL.md must use --verify-tag (never invalid --verify) for protected tag releases')
+  assert.match(releaseSkill, /^##\s*6\..*optional/im,
+    'release/SKILL.md Step 6 must be explicitly optional')
+  assert.match(releaseSkill, /Compare target copies first[\s\S]*diff -q/,
+    'release/SKILL.md Step 6 must require comparing target copies before syncing and verifying with diff -q')
+
+  const dispatchBlocks = releaseSkill.split('```bash').slice(1)
+    .map((b) => b.split('```')[0])
+    .filter((b) => /acp-dispatch\.mjs[\s\\]+\n?\s*codex </.test(b))
+  assert.equal(dispatchBlocks.length, 1,
+    `release/SKILL.md must document exactly 1 codex-advisor[luna] dispatch block, got ${dispatchBlocks.length}`)
+  const dispatchBlock = dispatchBlocks[0]
+  assert.match(dispatchBlock, /CODEX_PATH=/,
+    'release dispatch block must resolve and pass CODEX_PATH=')
+  assert.match(dispatchBlock, /INITIAL_AGENT_MODE="read-only"/,
+    'release dispatch block must enforce INITIAL_AGENT_MODE="read-only"')
+  assert.match(dispatchBlock, /ACP_SESSION_RECEIPT_REQUIRED=1/,
+    'release dispatch block must enforce ACP_SESSION_RECEIPT_REQUIRED=1')
+  assert.match(dispatchBlock, /ACP_SESSION_OPERATION="new"/,
+    'release dispatch block must enforce ACP_SESSION_OPERATION="new"')
+  assert.match(dispatchBlock, /ACP_MODEL="gpt-6-luna"/,
+    'release dispatch block must pin ACP_MODEL="gpt-6-luna"')
+  assert.match(dispatchBlock, /ACP_EXPECT_MODEL="gpt-6-luna"/,
+    'release dispatch block must pin ACP_EXPECT_MODEL="gpt-6-luna"')
+  assert.match(dispatchBlock, /ACP_REASONING_EFFORT="max"/,
+    'release dispatch block must pin ACP_REASONING_EFFORT="max"')
+  assert.match(dispatchBlock, /ACP_EXPECT_REASONING_EFFORT="max"/,
+    'release dispatch block must pin ACP_EXPECT_REASONING_EFFORT="max"')
+
+  // README inventory line stays aligned with the project-agnostic release skill.
+  const releaseReadmeLine = readme.match(/^- `tmux-teams:release`.*$/m)?.[0]
+  assert.ok(releaseReadmeLine, 'README.md missing tmux-teams:release summary line')
+  assert.match(releaseReadmeLine, /project-agnostic/i,
+    'README.md tmux-teams:release summary should describe the generic release lane')
+  assert.doesNotMatch(releaseReadmeLine, /cache sync\.\s*$/i,
+    'README.md tmux-teams:release summary must not end with plugin-specific cache sync')
+})
+
+test('learn skill is project-agnostic and preserves proposal-first learning gates', () => {
+  const learnSkill = readText(join(PLUGIN, 'skills', 'learn', 'SKILL.md'))
+  const learnCommand = readText(join(PLUGIN, 'commands', 'learn.md'))
+  const readme = readText(join(ROOT, 'README.md'))
+
+  // Frontmatter keeps `name: learn` and non-empty `description`.
+  const fm = learnSkill.match(/^---\n([\s\S]*?)\n---/)
+  assert.ok(fm, 'learn/SKILL.md missing frontmatter')
+  assert.match(fm[1], /^name:\s*learn$/m, 'learn/SKILL.md must keep name: learn')
+  assert.match(fm[1], /^description:\s*\S+/m, 'learn/SKILL.md must include description')
+
+  // Command wrapper delegates to the `learn` skill and forwards `$ARGUMENTS`.
+  const cmdFm = learnCommand.match(/^---\n([\s\S]*?)\n---/)
+  assert.ok(cmdFm, 'commands/learn.md missing frontmatter')
+  assert.match(cmdFm[1], /^description:\s*\S+/m, 'commands/learn.md must include description')
+  assert.match(cmdFm[1], /^argument-hint:\s*\S+/m, 'commands/learn.md must include argument-hint')
+  assert.match(cmdFm[1], /^allowed-tools:\s*.*\bGlob\b.*\bGrep\b.*\bAskUserQuestion\b/m,
+    'commands/learn.md allowed-tools must include Glob, Grep, and AskUserQuestion')
+  assert.match(learnCommand, /Invoke the `learn` skill\./,
+    'commands/learn.md must invoke the learn skill')
+  assert.match(learnCommand, /\$ARGUMENTS/,
+    'commands/learn.md must pass $ARGUMENTS through')
+
+  // Must stay project-agnostic and leak-free.
+  for (const [label, text] of [['learn/SKILL.md', learnSkill], ['commands/learn.md', learnCommand]]) {
+    for (const forbidden of [
+      /tmux-teams/i,
+      /plugins\/tmux-teams\//,
+      /ROADMAP\.md/,
+      /\.zcode\b/,
+      /\bMaster\b/,
+      /\/(?:home|Users)\/[^/\s]+/,
+      /\bagent-skills\b/i,
+      /\biicmaster\b/i,
+      /\.tmux-teams\//,
+      /\bRELEASE_VERSION\b/,
+    ]) {
+      assert.doesNotMatch(text, forbidden,
+        `${label} must stay project-agnostic and leak-free (matched ${forbidden})`)
+    }
+  }
+
+  // I/O Matrix Row 1: Analyze corrections, verified vs. hypothesized fixes, collisions, gitignore, scope, sanitization, open questions.
+  assert.match(learnSkill, /pivotal fix/i, 'learn/SKILL.md must extract the pivotal fix from failed vs. successful attempts')
+  assert.match(learnSkill, /root cause/i, 'learn/SKILL.md must identify root cause')
+  assert.match(learnSkill, /confirmed[\s\S]*hypothesized|unverified fixes/i,
+    'learn/SKILL.md must distinguish verified fixes from hypothesized fixes')
+  assert.match(learnSkill, /contradictions|collisions/i,
+    'learn/SKILL.md must check existing rules/skills for contradictions or collisions')
+  assert.match(learnSkill, /CLAUDE\.local\.md|gitignored/i,
+    'learn/SKILL.md must distinguish repo-tracked rules from local/gitignored overrides')
+  assert.match(learnSkill, /`project` vs\. `global`/i, 'learn/SKILL.md must distinguish project vs. global scope')
+  assert.match(learnSkill, /Open Question/i, 'learn/SKILL.md must surface open questions when scope or intent is ambiguous')
+  assert.match(learnSkill, /Pre-Proposal Sanitization[\s\S]*redact any\s+secrets/i,
+    'learn/SKILL.md must require pre-proposal secret/PII/home-path sanitization before §5')
+
+  // I/O Matrix Row 2: No-op & duplicate already-covered exit cleanly without empty proposal or file edits.
+  assert.match(learnSkill, /No-Op Exit/i, 'learn/SKILL.md must define the no-op path')
+  assert.match(learnSkill, /already accurately documented/i,
+    'learn/SKILL.md must treat already-covered lessons as a no-op')
+  assert.match(learnSkill, /without\*\* creating an empty proposal and \*\*without touching any files/i,
+    'learn/SKILL.md must exit without empty proposal or touching any files on no-op')
+
+  // I/O Matrix Row 3: Classify Rule vs. Skill, prefer updating existing, and enforce 24 KB / 24,000-byte + aggregate budget guard.
+  assert.match(learnSkill, /Rules vs\. Skills/i, 'learn/SKILL.md must classify Rules vs. Skills')
+  assert.match(learnSkill, /updating an existing Rule or Skill/i, 'learn/SKILL.md must prefer updating existing files before creating new ones')
+  assert.match(learnSkill, /24 KB \(24,000 bytes\)/, 'learn/SKILL.md must document the 24 KB / 24,000-byte Antigravity rule cap')
+  assert.match(learnSkill, /Antigravity[\s\S]*24 KB \(24,000 bytes\)[\s\S]*`unknown`/i,
+    'learn/SKILL.md must scope host-specific rule caps and mark undocumented host limits as unknown')
+  assert.match(learnSkill, /unscoped rule\s+files[\s\S]*@\[label\]\(path\)[\s\S]*20,000-token/i,
+    'learn/SKILL.md must account for aggregate budget across unscoped rules and expanded @ includes')
+  assert.match(learnSkill, /<= 200-300/, 'learn/SKILL.md must state a concise SKILL.md size guideline')
+  assert.match(learnSkill, /do not\s+append/i, 'learn/SKILL.md must forbid appending to over-budget files')
+  assert.match(learnSkill, /Condense/i, 'learn/SKILL.md must propose condensing when near/over budget')
+  assert.match(learnSkill, /references\//, 'learn/SKILL.md must suggest offloading bulky skill content to references/')
+
+  // I/O Matrix Row 4: Multi-host discovery, divergent files & portable symlink preservation.
+  for (const hostMarker of [
+    'CLAUDE.md', '.claude/rules/*.md', '~/.claude/rules/*.md',
+    'AGENTS.md', '~/.codex/AGENTS.md', '.agents/', '~/.agents/skills/',
+    'GEMINI.md', '~/.gemini/GEMINI.md', 'agy-customizations', '~/.gemini/config/',
+    '.opencode/', '~/.config/opencode/', 'opencode.json',
+  ]) {
+    assert.ok(learnSkill.includes(hostMarker), `learn/SKILL.md must cover multi-host path/guide: ${hostMarker}`)
+  }
+  assert.match(learnSkill, /Divergent non-symlinked instruction files/i,
+    'learn/SKILL.md must ask how to handle divergent regular instruction files')
+  assert.match(learnSkill, /leaf path[\s\S]*ancestor directories[\s\S]*portable `realpath`/i,
+    'learn/SKILL.md must check leaf and ancestor symlinks with portable realpath')
+  assert.match(learnSkill, /dangling or resolves outside that\s+boundary/i,
+    'learn/SKILL.md must guard against dangling or out-of-boundary symlink targets')
+  assert.match(learnSkill, /canonical target path explicitly to `Edit`\/`Write`[\s\S]*never\s+overwrite a symlink with a plain file/i,
+    'learn/SKILL.md must pass canonical target path explicitly and never overwrite symlinks with plain files')
+
+  // I/O Matrix Row 5: Mandatory proposal-first gate (`learning_proposal.md` + `Summary`/`UserFacing`/`RequestFeedback` or inline Markdown fallback).
+  assert.match(learnSkill, /proposal-first/i, 'learn/SKILL.md must enforce the mandatory proposal-first gate')
+  assert.match(learnSkill, /Never modify any rule, skill, or configuration file until the user\s+explicitly\s+approves/i,
+    'learn/SKILL.md must forbid editing before explicit user approval')
+  assert.match(learnSkill, /learning_proposal\.md/, 'learn/SKILL.md must support learning_proposal.md artifact')
+  assert.match(learnSkill, /`Summary`[\s\S]*`UserFacing: true`[\s\S]*`RequestFeedback: true`[\s\S]*request_feedback = true/i,
+    'learn/SKILL.md must document artifact metadata fields Summary, UserFacing, and RequestFeedback')
+  assert.match(learnSkill, /Never\*\* write\s+`learning_proposal\.md` into the git repository root/i,
+    'learn/SKILL.md must forbid writing learning_proposal.md to git repo root')
+  assert.match(learnSkill, /inline Markdown\s+in chat/i,
+    'learn/SKILL.md must specify inline Markdown fallback in chat')
+  assert.match(learnSkill, /`\[1\]`, `\[2\]`/, 'learn/SKILL.md must assign numbered item IDs for partial approval')
+  assert.match(learnSkill, /Blocking Open Questions unanswered[\s\S]*Request changes[\s\S]*Cancel[\s\S]*Headless \/ subagent invocations[\s\S]*never self-approve/i,
+    'learn/SKILL.md must handle blocking questions, request-changes, cancel, and headless/subagent invocations')
+
+  // I/O Matrix Row 6: Apply & verify after approval.
+  assert.match(learnSkill, /Pre-apply drift check[\s\S]*Re-read target file\(s\)/i,
+    'learn/SKILL.md must re-read target files for drift before applying edits')
+  assert.match(learnSkill, /Apply only approved items/i, 'learn/SKILL.md must support full or partial approval')
+  assert.match(learnSkill, /Parse-check any modified `\.json` configs/i,
+    'learn/SKILL.md must validate JSON syntax on modified .json configs')
+  assert.match(learnSkill, /YAML frontmatter[\s\S]*`paths:`, `trigger`[\s\S]*`allowed-tools`, `argument-hint`[\s\S]*YAML quoting/i,
+    'learn/SKILL.md must validate skill/rule/command frontmatter and YAML quoting')
+  assert.match(learnSkill, /Re-measure size[\s\S]*newly created[\s\S]*@\[label\]\(path\)/i,
+    'learn/SKILL.md must re-verify size/budget on modified, newly created, and expanded @ includes')
+  assert.match(learnSkill, /secrets/i, 'learn/SKILL.md must verify no secrets or out-of-scope edits were written')
+  assert.match(learnSkill, /Post-edit repair boundary[\s\S]*propose a revision first/i,
+    'learn/SKILL.md must require re-proposing instead of making unapproved post-edit repairs')
+
+  // README inventory line stays aligned under Delegation after handoff.
+  const delegationSection = readme.match(/\*\*Delegation\*\*([\s\S]*?)\*\*Parties\*\*/)?.[1] ?? ''
+  assert.match(delegationSection, /- `tmux-teams:handoff`[\s\S]*\n- `tmux-teams:learn` — /,
+    'README.md must list tmux-teams:learn under Delegation right after tmux-teams:handoff')
+})
+
+test('semantic anchors: api-contract & api-wiki are repo-agnostic, decoupled from pilot repos, and sibling-wired', () => {
+  const contractSkill = readText(join(PLUGIN, 'skills/api-contract/SKILL.md'))
+  const wikiSkill = readText(join(PLUGIN, 'skills/api-wiki/SKILL.md'))
+  assert.ok(contractSkill.includes('repo-config.mjs'), 'api-contract/SKILL.md must document repo-config auto-detect/config')
+  assert.ok(wikiSkill.includes('skills/api-contract/lib/contract-schema.mjs'), 'api-wiki/SKILL.md must reference shared contract-schema.mjs')
+  assert.ok(existsSync(join(PLUGIN, 'skills/api-wiki', '../api-contract/lib/contract-schema.mjs')),
+    'sibling lookup ../api-contract/lib/contract-schema.mjs must resolve')
+  for (const dir of ['skills/api-contract', 'skills/api-wiki']) {
+    const walk = (p) => readdirSync(p, { withFileTypes: true }).flatMap((e) => {
+      const full = join(p, e.name)
+      return e.isDirectory() ? walk(full) : [full]
+    })
+    for (const f of walk(join(PLUGIN, dir))) {
+      const txt = readText(f)
+      assert.doesNotMatch(txt, /cstp-recovery|api\.cstp\.or\.th|\/Users\/ngs|u_cer|ev_event|certificateEditCtrl2|\.agents\/specs\/tickets\//i,
+        `${f}: leaked pilot-repo or machine-home reference`)
+    }
   }
 })

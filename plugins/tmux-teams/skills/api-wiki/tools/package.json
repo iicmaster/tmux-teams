@@ -1,0 +1,9 @@
+{
+  "name": "api-wiki-diagram-tools",
+  "version": "1.0.0",
+  "private": true,
+  "description": "In-process Mermaid-to-SVG engine for api-wiki (zero Chromium / zero puppeteer)",
+  "dependencies": {
+    "ondine": "0.0.3"
+  }
+}

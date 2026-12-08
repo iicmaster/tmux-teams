@@ -10,7 +10,7 @@ and a declaration that cannot be read fails the page closed with the reason.
 It is for operators running agent teams who want the board to report what
 actually happened.
 
-Current release: **0.55.0** (`.claude-plugin/marketplace.json` and
+Current release: **0.58.0** (`.claude-plugin/marketplace.json` and
 `plugins/tmux-teams/.claude-plugin/plugin.json`). Upgrading from an earlier
 release: [plugins/tmux-teams/docs/UPGRADING.md](plugins/tmux-teams/docs/UPGRADING.md).
 
@@ -23,7 +23,7 @@ release: [plugins/tmux-teams/docs/UPGRADING.md](plugins/tmux-teams/docs/UPGRADIN
    claude plugin install tmux-teams@tmux-teams
    ```
 
-   You should see the marketplace registered and the plugin installed at version 0.55.0.
+   You should see the marketplace registered and the plugin installed at version 0.58.0.
 
 2. Declare the loop by invoking the bundled `tmux-teams:graph-setup` skill —
    an interview that runs until `.tmux-teams/graph.json` is complete, then validates it.
@@ -57,7 +57,7 @@ release: [plugins/tmux-teams/docs/UPGRADING.md](plugins/tmux-teams/docs/UPGRADIN
 The review gate declares no OS sandbox; why, and what it checks instead, is
 [ADR 0006](plugins/tmux-teams/docs/adr/0006-the-review-gate-stops-declaring-bwrap.md).
 
-## 4. The seventeen skills
+## 4. The twenty skills
 
 **Entry and orchestration**
 
@@ -81,7 +81,8 @@ The review gate declares no OS sandbox; why, and what it checks instead, is
 
 - `tmux-teams:pm-delegation` — act as PM over other agents: the brief contract, tickets as a dependency graph, audited worktrees.
 - `tmux-teams:handoff` — end a session by writing `HANDOFF.md` for the next reader, which is another agent.
-- `tmux-teams:release` — the default release lane: branch → PR → `codex-advisor[luna]` review → merge → version bump → tag + GitHub release → cache sync.
+- `tmux-teams:learn` — extract reusable lessons, corrections, or workflows from the current conversation into Rules or Skills with a mandatory proposal-first gate.
+- `tmux-teams:release` — a project-agnostic release lane: preflight → branch → PR → `codex-advisor[luna]` review → merge → tag/release (with branch-protection-safe version bump) → optional post-release publish/sync.
 - `tmux-teams:lane-setup` — get a review lane callable on this machine, reporting what is missing per lane.
 
 **Parties**
@@ -93,6 +94,11 @@ The review gate declares no OS sandbox; why, and what it checks instead, is
 **Graph**
 
 - `tmux-teams:graph-setup` — first run: interviews until the declaration is complete, then validates it.
+
+**API documentation and verification**
+
+- `tmux-teams:api-contract` — extract Zone-1 endpoint contracts (Laravel / CodeIgniter 3 auto-detect or config), verify citations, and build GitHub PR approval payloads.
+- `tmux-teams:api-wiki` — reconcile repository endpoint inventory, validate digests/approvals (with optional `--strict-diagrams`), and render a zero-runtime static local HTML wiki with SVG diagrams.
 
 Each advisor returns a round-table rather than a single voice; ask more than
 one on a hard call, because where they disagree is the finding, and two seats

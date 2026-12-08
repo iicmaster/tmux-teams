@@ -63,9 +63,9 @@ function resolveDocumentedPath(document, documentedPath) {
   }
 
   // A reader treats an explicit path as repo-relative. Skill documents also
-  // use their conventional `scripts/` shorthand, which is relative to that
-  // skill's root rather than the repository root.
-  if (documentedPath.startsWith('scripts/') && skillRoot) {
+  // use their conventional `scripts/` and `lib/` shorthand, which is relative
+  // to that skill's root rather than the repository root.
+  if ((documentedPath.startsWith('scripts/') || documentedPath.startsWith('lib/')) && skillRoot) {
     return join(skillRoot, documentedPath)
   }
   if (documentedPath.startsWith('skills/')) {
@@ -94,6 +94,7 @@ test('every documented .mjs path names an existing file', () => {
   const documents = [
     join(REPO_ROOT, 'README.md'),
     join(REPO_ROOT, 'CLAUDE.md'),
+    join(REPO_ROOT, 'CASEBOOK.md'),
     // The operating manual inherited the README's command mechanics in the
     // 2026-11-10 README overhaul and documents .mjs paths freely — so it is
     // scanned like every other shipped document.
