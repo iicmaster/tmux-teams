@@ -13,9 +13,9 @@
 //      a missing path that git ignores is a machine-local sidecar: warned, not failed
 //
 // exit 0 = valid (warnings allowed) · 1 = invalid · 2 = operational (unreadable file)
-import { readFileSync, existsSync, realpathSync } from 'node:fs'
+import { readFileSync, existsSync, realpathSync, lstatSync, readlinkSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { dirname, resolve, join, relative, isAbsolute } from 'node:path'
+import { dirname, resolve, join, relative, isAbsolute, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const CEILING = 49152
@@ -27,9 +27,40 @@ const HEADING = /^#{1,6} /
 const TAG_HEADING = /^### \[[^\]\s]+\] \S/
 const POINTER = /^### \[[^\]\s]+\] .+ → (?:archived \d{4}-\d{2}-\d{2}|sidecar): (\S+)\s*$/
 
+const isInsideOrEqual = (base, target) => {
+  const rel = relative(base, target)
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))
+}
+
 const isInsideRoot = (base, target) => {
   const rel = relative(base, target)
-  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+  return rel !== '' && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)
+}
+
+const escapesViaSymlink = (absRoot, realRoot, target) => {
+  let cur = target
+  while (true) {
+    let st = null
+    try {
+      st = lstatSync(cur)
+    } catch {}
+    if (st) {
+      let realCur = null
+      try {
+        realCur = realpathSync(cur)
+      } catch {
+        if (st.isSymbolicLink()) {
+          try {
+            realCur = resolve(dirname(cur), readlinkSync(cur))
+          } catch {}
+        }
+      }
+      const inside = cur === target ? isInsideRoot : isInsideOrEqual
+      return Boolean(realCur && !inside(realRoot, realCur))
+    }
+    if (cur === absRoot || dirname(cur) === cur) return false
+    cur = dirname(cur)
+  }
 }
 
 const gitIgnored = (root, rel) => {
@@ -42,10 +73,12 @@ const gitIgnored = (root, rel) => {
 }
 
 // Pure check: returns { errors, warnings } for the given bytes.
-export function check (buf, { root, exists = (rel) => existsSync(join(root, rel)), ignored = (rel) => gitIgnored(root, rel) } = {}) {
+export function check (buf, { root = '.', exists, ignored } = {}) {
   const errors = []
   const warnings = []
-  const absRoot = resolve(root ?? '.')
+  const absRoot = resolve(root)
+  const checkExists = exists ?? ((rel) => existsSync(join(absRoot, rel)))
+  const checkIgnored = ignored ?? ((rel) => gitIgnored(absRoot, rel))
   let realRoot = absRoot
   try {
     realRoot = realpathSync(absRoot)
@@ -83,17 +116,11 @@ export function check (buf, { root, exists = (rel) => existsSync(join(root, rel)
         const target = resolve(absRoot, m[1])
         if (isAbsolute(m[1]) || !isInsideRoot(absRoot, target)) {
           errors.push(`line ${n}: pointer escapes --root: ${m[1]}`)
-        } else if (!exists(m[1])) {
-          if (ignored(m[1])) warnings.push(`line ${n}: pointer ${m[1]} is machine-local (git-ignored) and absent here`)
+        } else if (escapesViaSymlink(absRoot, realRoot, target)) {
+          errors.push(`line ${n}: pointer escapes --root via symlink: ${m[1]}`)
+        } else if (!checkExists(m[1])) {
+          if (checkIgnored(m[1])) warnings.push(`line ${n}: pointer ${m[1]} is machine-local (git-ignored) and absent here`)
           else errors.push(`line ${n}: pointer resolves to nothing: ${m[1]}`)
-        } else {
-          let realTarget = null
-          try {
-            realTarget = realpathSync(target)
-          } catch {}
-          if (realTarget && !isInsideRoot(realRoot, realTarget)) {
-            errors.push(`line ${n}: pointer escapes --root via symlink: ${m[1]}`)
-          }
         }
       }
     }

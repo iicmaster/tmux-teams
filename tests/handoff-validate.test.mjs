@@ -9,7 +9,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, realpathSy
 import { spawnSync, execFileSync } from 'node:child_process'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = join(dirname(realpathSync(fileURLToPath(import.meta.url))), '..')
 const SCRIPT = join(ROOT, 'plugins/tmux-teams/skills/handoff/scripts/validate.mjs')
@@ -144,6 +144,39 @@ test('RED: pointer escaping --root via symlink is refused', () => {
   } finally {
     rmSync(parent, { recursive: true, force: true })
   }
+})
+
+test('RED: missing git-ignored leaf behind an out-of-root symlinked parent is refused', () => {
+  const parent = mkdtempSync(join(tmpdir(), 'handoff-symdir-'))
+  try {
+    const outsideDir = join(parent, 'outside')
+    mkdirSync(outsideDir, { recursive: true })
+    const rootDir = join(parent, 'repo')
+    mkdirSync(rootDir, { recursive: true })
+    execFileSync('git', ['init', '-q', rootDir])
+    writeFileSync(join(rootDir, '.gitignore'), '.local/\n')
+    symlinkSync(outsideDir, join(rootDir, '.local'))
+    writeFileSync(
+      join(rootDir, 'HANDOFF.md'),
+      HEAD + '### [PM] escape symdir → sidecar: .local/missing.md\n'
+    )
+    const r = spawnSync(process.execPath, [SCRIPT, join(rootDir, 'HANDOFF.md')], { encoding: 'utf8' })
+    assert.equal(r.status, 1, r.stdout + r.stderr)
+    assert.match(r.stdout, /FAIL line 5: pointer escapes --root via symlink: \.local\/missing\.md/)
+    assert.doesNotMatch(r.stdout, /WARN/)
+  } finally {
+    rmSync(parent, { recursive: true, force: true })
+  }
+})
+
+test('GREEN: valid in-root names starting with two dots (..cache) are accepted, and check(buf) works without root option', async () => {
+  const r = run(HEAD + '### [PR] cache → archived 2026-12-08: ..cache/item.md\n', { '..cache/item.md': 'ok\n' })
+  assert.equal(r.code, 0, r.out)
+
+  const { check } = await import(pathToFileURL(SCRIPT).href)
+  const res = check(Buffer.from(HEAD + '### [PR] missing → archived 2026-12-08: no-such-dir/none.md\n'))
+  assert.equal(res.errors.length, 1)
+  assert.match(res.errors[0], /pointer resolves to nothing: no-such-dir\/none\.md/)
 })
 
 test('the skill tells the writer to run the validator before committing', () => {
