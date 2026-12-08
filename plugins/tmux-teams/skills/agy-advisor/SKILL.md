@@ -1,6 +1,6 @@
 ---
 name: agy-advisor
-description: "Consult an Antigravity/Gemini advisor over ACP and get the answer back as a bmad-party-mode round-table, never as a single voice. Use when the user invokes $agy-advisor, wants an opinion from outside both the Claude and the OpenAI families, names the AGY seat, or adds --party <id> to seat a saved bmad-party-mode roster. Read-only: it advises, it never edits."
+description: "Consult an Antigravity advisor (Gemini by default, or explicit Antigravity-hosted Claude Opus/Sonnet seats) over ACP and get the answer back as a bmad-party-mode round-table, never as a single voice. Use when the user invokes $agy-advisor, wants an opinion from outside both the Claude and the OpenAI families, names the AGY seat (including opus/sonnet), or adds --party <id> to seat a saved bmad-party-mode roster. Read-only: it advises, it never edits."
 ---
 
 # AGY Advisor
@@ -71,6 +71,18 @@ advertises 27 options and starts on `currentValue: "gemini-4-neon-high"`; the
 five new ones are `gemini-4-neon-{high,xhigh,medium,low}` and
 `gemini-pro-orchestrator-neon`, the default seat. `agy models` prints the same
 27 ids, which is the list `default thinker` reads.
+
+Measured 2026-11-23 against `agy` 1.5.14 and `antigravity-acp@1.2.0`: the
+adapter loads `~/.agy-acp/models.json` synchronously at startup and spawns
+`agy models` asynchronously (~5s), pushing fresh options in a `session/update`
+(`config_option_update`) notification. When a requested seat (such as
+`gemini-4-carbon-high`) is missing from a stale or cold cache on `session/new`,
+`acp-companion.mjs` waits up to 12s for `config_option_update` to advertise it
+before running `session/set_config_option`, and still fails closed at
+`config-option-invalid` if the refreshed catalog does not carry it.
+Antigravity's advertised model list is also per-account, so if
+`config-option-invalid` still fires after the 12s refresh wait, run `agy models`
+to verify the active account provisions that seat.
 
 ## What differs from the Codex seat
 
@@ -188,6 +200,7 @@ $agy-advisor neon-low            # gemini-4-neon-low
 $agy-advisor high                # gemini-4-carbon-high
 $agy-advisor medium              # gemini-4-carbon-medium
 $agy-advisor low                 # gemini-4-carbon-low
+$agy-advisor carbon              # gemini-4-carbon-high
 $agy-advisor carbon-high         # gemini-4-carbon-high
 $agy-advisor carbon-medium       # gemini-4-carbon-medium
 $agy-advisor carbon-low          # gemini-4-carbon-low
@@ -203,16 +216,29 @@ $agy-advisor orchestrator-argon  # gemini-pro-orchestrator-argon (Orchestrator A
 $agy-advisor flash-high          # gemini-3.8-flash-high
 $agy-advisor flash-medium        # gemini-3.8-flash-medium
 $agy-advisor flash-low           # gemini-3.8-flash-low
+$agy-advisor opus                # claude-opus-5-5-high
+$agy-advisor opus-high           # claude-opus-5-5-high
+$agy-advisor opus-medium         # claude-opus-5-5-medium
+$agy-advisor opus-low            # claude-opus-5-5-low
+$agy-advisor sonnet              # claude-sonnet-5-5-high
+$agy-advisor sonnet-high         # claude-sonnet-5-5-high
+$agy-advisor sonnet-medium       # claude-sonnet-5-5-medium
+$agy-advisor sonnet-low          # claude-sonnet-5-5-low
 ```
 
-A bare alias is expanded, or any of the 20 full Gemini ids above
-(`gemini-4-neon-*`, `gemini-4-carbon-*`, `gemini-4-argon-*`, `gemini-4-hydrogen-*`,
+A bare alias is expanded, or any of the 26 full ids above (the 20 Gemini ids:
+`gemini-4-neon-*`, `gemini-4-carbon-*`, `gemini-4-argon-*`, `gemini-4-hydrogen-*`,
 `gemini-pro-orchestrator`, `gemini-pro-orchestrator-argon`,
-`gemini-pro-orchestrator-neon`, `gemini-3.8-flash-*`) may be passed verbatim into BOTH `ACP_MODEL` and
-`ACP_EXPECT_MODEL`, and the receipt must show that exact id. Any other name is
-a usage error — do not pass a model through unrecognised, because an unknown
+`gemini-pro-orchestrator-neon`, `gemini-3.8-flash-*`, plus the 6
+Antigravity-hosted Claude 5.5 ids: `claude-opus-5-5-{high,medium,low}` and
+`claude-sonnet-5-5-{high,medium,low}`) may be passed verbatim into BOTH `ACP_MODEL`
+and `ACP_EXPECT_MODEL`, and the receipt must show that exact id. Any other name
+is a usage error — do not pass a model through unrecognised, because an unknown
 value either fails the dispatch or silently seats something nobody chose.
-`claude-*`, `gpt-oss-*`, and `gemini-3.1*` remain refused.
+The `opus`/`sonnet` seats are used ONLY when explicitly named by the caller (never
+as the default seat or automatic fallback) and belong to the Claude/Anthropic
+family rather than Gemini. `gpt-oss-*`, `gemini-3.1*`, and any other `claude-*`
+id outside `claude-{opus,sonnet}-5-5-{low,medium,high}` remain refused.
 
 ### `--party <id>` — seat a saved bmad-party-mode roster
 
@@ -294,10 +320,16 @@ an older binary or cached model list is present. The companion refuses both the
 request and the expectation and exits 2 before a session exists — measured, not
 assumed. Never route around it.
 
-**Never send a `claude-*` or `gpt-oss-*` value through this lane.** The adapter
-will take them, and the moment it does, this seat stops being the Gemini family:
-a three-family panel would be one lane wearing three names. The point of this
-advisor is the family, not the endpoint.
+**Keep `gpt-oss-*` and any unlisted `claude-*` value out of this lane.**
+`gpt-oss-*` and any `claude-*` id outside the six Antigravity-hosted Claude 5.5
+seats (`claude-opus-5-5-{low,medium,high}` and
+`claude-sonnet-5-5-{low,medium,high}`) remain refused. When the caller
+explicitly names `opus`/`sonnet` (or one of those six full ids), this lane
+dispatches it directly through Antigravity — with one critical family rule:
+running `opus` or `sonnet` through AGY places this seat in the
+Claude/Anthropic family, NOT Gemini, so never count it as a distinct family
+from `claude-advisor` in a three-family panel, and never select it automatically
+as a default seat or quota fallback.
 
 ## The consultation is a party. Only a party.
 

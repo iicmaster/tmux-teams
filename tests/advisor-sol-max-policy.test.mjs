@@ -47,6 +47,7 @@ test('agy-advisor documents the Neon orchestrator default and Neon / Carbon / Ar
   assert.match(agySkill, /\$agy-advisor high\s+# gemini-4-carbon-high/);
   assert.match(agySkill, /\$agy-advisor medium\s+# gemini-4-carbon-medium/);
   assert.match(agySkill, /\$agy-advisor low\s+# gemini-4-carbon-low/);
+  assert.match(agySkill, /\$agy-advisor carbon\s+# gemini-4-carbon-high/);
   assert.match(agySkill, /\$agy-advisor carbon-high\s+# gemini-4-carbon-high/);
   assert.match(agySkill, /\$agy-advisor carbon-medium\s+# gemini-4-carbon-medium/);
   assert.match(agySkill, /\$agy-advisor carbon-low\s+# gemini-4-carbon-low/);
@@ -72,4 +73,19 @@ test('CLAUDE.md and tmux-teams SKILL.md document the Neon orchestrator default f
   assert.match(claudeMd, /Floors: fable `5\.2` \(bare `fable` refused\), Codex sol\/astra\s+`6\.2`, terra `6\.1`, luna `6`/);
   assert.match(tmuxSkill, /Default for EVERY role \(worker \/ execution, thinker \/ evaluator, `\$agy-advisor`\):\s+`gemini-pro-orchestrator-neon`/);
   assert.match(tmuxSkill, /worker →\s+`gemini-4-hydrogen-medium`, thinker \/ evaluator \/ advisor \/ review gate →\s+`gemini-4-hydrogen-xhigh`/);
+});
+
+test('agy-advisor documents explicit Antigravity-hosted Claude Opus/Sonnet seats while keeping family and refusal guards', () => {
+  assert.match(agySkill, /\$agy-advisor opus\s+# claude-opus-5-5-high/);
+  assert.match(agySkill, /\$agy-advisor sonnet\s+# claude-sonnet-5-5-high/);
+  for (const tier of ['high', 'medium', 'low']) {
+    assert.match(agySkill, new RegExp(`\\$agy-advisor opus-${tier}\\s+# claude-opus-5-5-${tier}`));
+    assert.match(agySkill, new RegExp(`\\$agy-advisor sonnet-${tier}\\s+# claude-sonnet-5-5-${tier}`));
+  }
+  assert.match(agySkill, /claude-opus-5-5-\{high,medium,low\}/);
+  assert.match(agySkill, /claude-sonnet-5-5-\{high,medium,low\}/);
+  assert.match(agySkill, /gpt-oss-\*.*gemini-3\.1\*.*remain refused/s);
+  assert.doesNotMatch(agySkill, /Never send a `claude-\*` or `gpt-oss-\*` value through this lane/);
+  assert.match(agySkill, /Claude\/Anthropic family/i);
+  assert.match(agySkill, /never[\s\S]{0,60}default seat or (?:automatic |quota )?fallback/i);
 });

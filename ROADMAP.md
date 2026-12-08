@@ -12,7 +12,7 @@
 > source, no publish script and nothing that could notice it had gone stale —
 > so it went stale, repeatedly, and nobody could tell without opening it.
 
-Current release: **0.56.0**
+Current release: **0.58.1**
 
 ## Where the phases stand
 
@@ -1311,3 +1311,13 @@ The renderer exists because the gate alone was not enough. A gate raises the
 alarm; it does not lower the cost, and the cost was the whole problem — every
 published version of this page was HTML somebody wrote by hand, so staying
 current meant remembering to dispatch an agent at it. That is not a process.
+
+## Additional shipped capabilities
+
+- **`api-contract` and `api-wiki` skills (2026-12):** Repo-agnostic endpoint
+  contract extraction (`laravel` and `ci3`), GitHub PR review payload/approval
+  verification, claim citation verification, inventory reconciliation, and
+  offline static HTML wiki rendering (`ondine` primary in-process renderer with
+  opt-in `mermaid-cli` fallback). Validations and verification load their
+  shared contract schema and GitHub verifier directly from the bundled plugin
+  sibling (`API_WIKI_EXTRACTOR_SKILL_DIR` opt-in for extractor pinning only).
