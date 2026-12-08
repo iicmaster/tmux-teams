@@ -223,3 +223,47 @@ test('task-run CLI runs cleanly from a working directory with spaces in its path
     assert.equal(payload.code, 'mode_mismatch')
   })
 })
+
+test('--add queues structured spec into docs/specs/ and positional {path-of-specs-file} / {prompt} both execute cleanly', async () => {
+  await withTempRepo('taskrun-add-pos-', async (repo) => {
+    const queued = await executeTaskRun(
+      parseTaskRunArgs(['--project-root', repo, '--add', '--title', 'Add dark mode', '--workflow', 'quick-fix', 'Support OS dark theme toggle']),
+    )
+    assert.equal(queued.ok, true)
+    assert.equal(queued.status, 'queued')
+    assert.match(queued.spec_path, /^docs\/specs\/\d{4}-\d{2}-\d{2}-add-dark-mode\.md$/)
+    assert.equal(existsSync(join(repo, queued.spec_path)), true)
+    const savedText = readFileSync(join(repo, queued.spec_path), 'utf8')
+    assert.match(savedText, /- status: todo/)
+    assert.match(savedText, /- workflow: quick-fix/)
+    assert.match(savedText, /Support OS dark theme toggle/)
+
+    const executors = {
+      execAgent: ({ nodeId, agentSpec }) => ({
+        ok: true,
+        outbox_text: `${nodeId}\nAGENT_VERDICT: ${nodeId === 'plan' ? 'plan_ready' : 'done'}\n`,
+        verdict: nodeId === 'plan' ? 'plan_ready' : 'done',
+        receipt_identity: `${agentSpec.model} (matched)`,
+      }),
+      execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
+      execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+    }
+
+    // Positional {path-of-specs-file} -> auto-detects spec file and executes quick-fix directly
+    const bySpec = await executeTaskRun(
+      parseTaskRunArgs(['--project-root', repo, '--workflow', 'quick-fix', queued.spec_path]),
+      { executors },
+    )
+    assert.equal(bySpec.ok, true)
+    assert.equal(bySpec.status, 'completed')
+
+    // Positional {prompt} -> treats non-file argument as prompt and runs spec_author -> grill_gate_spec
+    const byPrompt = await executeTaskRun(
+      parseTaskRunArgs(['--project-root', repo, 'Create export button']),
+      { executors: { ...executors, execAgent: ({ agentSpec }) => ({ ok: true, outbox_text: 'draft\nAGENT_VERDICT: spec_ready\n', verdict: 'spec_ready', receipt_identity: `${agentSpec.model} (matched)` }) } },
+    )
+    assert.equal(byPrompt.ok, true)
+    assert.equal(byPrompt.status, 'waiting_human')
+    assert.equal(byPrompt.node_id, 'grill_gate_spec')
+  })
+})

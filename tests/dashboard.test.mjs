@@ -285,3 +285,82 @@ test('analyzeWorkflowGraph and renderWorkflowDiagramSvg distinguish loopable wor
     assert.equal(cyclic.topology, 'loopable')
   })
 })
+
+test('collectDashboardState builds 3-column Kanban (Todo specs, Doing live runs, Done) and deduplicates claimed specs', async () => {
+  await withTempProject('dash-kanban-', async (repo) => {
+    generateDefaultWorkflow({
+      projectRoot: repo,
+      dryRun: false,
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+    })
+
+    // Seed 2 specs in docs/specs/: one waiting in Todo, one already claimed by a Done run
+    mkdirSync(join(repo, 'docs', 'specs'), { recursive: true })
+    const todoSpecRel = 'docs/specs/2026-12-09-todo-task.md'
+    const doingSpecRel = 'docs/specs/other-in-progress.md'
+    const doneSpecRel = 'docs/specs/2026-12-09-done-task.md'
+    writeFileSync(join(repo, todoSpecRel), '# Spec: Build Export CSV\n\n- status: todo\n- workflow: quick-fix\n', 'utf8')
+    writeFileSync(join(repo, doingSpecRel), '# Spec: Active Feature\n\n- status: doing\n- workflow: party-auto\n', 'utf8')
+    writeFileSync(join(repo, doneSpecRel), '# Spec: Completed Feature\n\n- status: todo\n- workflow: quick-fix\n', 'utf8')
+
+    // Run 1: completed task claiming doneSpecRel -> goes to Done (and removes doneSpecRel from Todo)
+    const doneRes = await runAgentWorkflow(repo, {
+      tokenId: 'tok_done_kanban',
+      workflowId: 'quick-fix',
+      specPath: doneSpecRel,
+      specHash: 'sha256:donehash',
+      prompt: 'Ship completed feature',
+      executors: {
+        execAgent: ({ agentSpec }) => ({
+          ok: true,
+          outbox_text: 'done\nAGENT_VERDICT: done\n',
+          verdict: 'done',
+          receipt_identity: `${agentSpec.model} (matched)`,
+        }),
+        execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
+        execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+      },
+    })
+    assert.equal(doneRes.status, 'completed')
+
+    // Run 2: paused at grill_gate_plan -> goes to Doing
+    const doingRes = await runAgentWorkflow(repo, {
+      tokenId: 'tok_doing_kanban',
+      workflowId: 'party-auto',
+      specPath: doingSpecRel,
+      specHash: 'sha256:doinghash',
+      prompt: 'Active feature in progress',
+      executors: {
+        execAgent: ({ agentSpec }) => ({
+          ok: true,
+          outbox_text: 'plan\nAGENT_VERDICT: plan_ready\n',
+          verdict: 'plan_ready',
+          receipt_identity: `${agentSpec.model} (matched)`,
+        }),
+        execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+      },
+    })
+    assert.equal(doingRes.status, 'waiting_human')
+    assert.equal(doingRes.node_id, 'grill_gate_plan')
+
+    const state = collectDashboardState(repo)
+    assert.equal(state.counts.tasks_todo, 1)
+    assert.equal(state.counts.tasks_doing, 1)
+    assert.equal(state.counts.tasks_done, 1)
+    assert.equal(state.counts.tasks_total, 3)
+
+    assert.equal(state.kanban.todo[0].spec_path, todoSpecRel)
+    assert.equal(state.kanban.todo[0].title, 'Build Export CSV')
+    assert.equal(state.kanban.todo[0].workflow_hint, 'quick-fix')
+    assert.equal(state.kanban.doing[0].token_id, 'tok_doing_kanban')
+    assert.equal(state.kanban.doing[0].current_node, 'grill_gate_plan')
+    assert.equal(state.kanban.done[0].token_id, 'tok_done_kanban')
+    assert.equal(state.kanban.done[0].spec_path, doneSpecRel)
+
+    const html = renderDashboardHtml(state)
+    assert.match(html, /Task Board \(Todo &rarr; Doing &rarr; Done\)/)
+    assert.match(html, /id="kanban-todo"/)
+    assert.match(html, /id="kanban-doing"/)
+    assert.match(html, /id="kanban-done"/)
+  })
+})

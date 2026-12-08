@@ -5,11 +5,12 @@
 // subagents (Persona + Skills + Scripts) across all 5 harnesses. Zero external
 // runtime dependencies: Node 20+ built-ins only.
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import {
-  existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, unlinkSync, writeFileSync,
+  existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { KANIT_FONT_CSS } from '../assets/kanit/kanit-embedded.mjs'
@@ -359,16 +360,31 @@ export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH } 
         receipt_identity: e.receipt_identity,
         summary: e.summary,
       }))
+    const specEvent = [...events].reverse().find((e) => e.spec_path || e.spec_hash) ?? null
     return {
       ...summary,
       prompt: first?.prompt ?? null,
-      spec_path: latest?.spec_path ?? first?.spec_path ?? null,
+      spec_path: specEvent?.spec_path ?? null,
+      spec_hash: specEvent?.spec_hash ?? null,
       started_at: first?.at ?? null,
       updated_at: latest?.at ?? null,
       latest_receipt: receipts.length > 0 ? receipts[receipts.length - 1].receipt_identity : null,
       recent_hops: recentHops,
     }
   }).sort((a, b) => String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')))
+
+  const claimedPaths = new Set()
+  const claimedHashes = new Set()
+  for (const r of runs) {
+    if (r.spec_path) claimedPaths.add(r.spec_path.replace(/\\/g, '/'))
+    if (r.spec_hash) claimedHashes.add(r.spec_hash)
+  }
+  const queuedSpecs = scanQueuedSpecs(repo, { claimedPaths, claimedHashes })
+  const kanban = {
+    todo: queuedSpecs,
+    doing: runs.filter((r) => r.status === 'running' || r.status === 'waiting_human' || r.status === 'blocked'),
+    done: runs.filter((r) => r.status === 'completed'),
+  }
 
   const counts = {
     workflows: workflows.length,
@@ -385,6 +401,10 @@ export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH } 
     runs_waiting_human: runs.filter((r) => r.status === 'waiting_human').length,
     runs_completed: runs.filter((r) => r.status === 'completed').length,
     runs_blocked: runs.filter((r) => r.status === 'blocked').length,
+    tasks_todo: kanban.todo.length,
+    tasks_doing: kanban.doing.length,
+    tasks_done: kanban.done.length,
+    tasks_total: kanban.todo.length + kanban.doing.length + kanban.done.length,
   }
 
   const siblingPages = ['pulse.html', 'graph.html', 'kanban.html']
@@ -404,8 +424,56 @@ export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH } 
     configured_agents: configuredAgents,
     subagents: installed.subagents,
     runs,
+    kanban,
     sibling_pages: siblingPages,
   }
+}
+
+function scanQueuedSpecs(repo, { claimedPaths = new Set(), claimedHashes = new Set() } = {}) {
+  const specsDir = join(repo, 'docs', 'specs')
+  if (!existsSync(specsDir)) return []
+  const found = []
+  const walk = (dir) => {
+    let entries = []
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(full)
+      } else if (entry.isFile() && entry.name.endsWith('.md')) {
+        found.push(full)
+      }
+    }
+  }
+  walk(specsDir)
+
+  const queued = []
+  for (const absPath of found.sort()) {
+    const relPath = relative(repo, absPath).replace(/\\/g, '/')
+    if (claimedPaths.has(relPath)) continue
+    let raw = ''
+    let mtimeIso = null
+    try {
+      raw = readFileSync(absPath, 'utf8')
+      mtimeIso = statSync(absPath).mtime.toISOString()
+    } catch {
+      continue
+    }
+    const specHash = `sha256:${createHash('sha256').update(raw, 'utf8').digest('hex')}`
+    if (claimedHashes.has(specHash)) continue
+    const headingMatch = raw.match(/^#\s+(.+)$/m)
+    const wfMatch = raw.match(/^-\s*workflow:\s*([A-Za-z0-9_.:-]+)\s*$/m)
+    const statusMatch = raw.match(/^-\s*status:\s*([A-Za-z0-9_.:-]+)\s*$/m)
+    queued.push({
+      spec_path: relPath,
+      spec_hash: specHash,
+      title: headingMatch ? headingMatch[1].replace(/^Spec:\s*/i, '').trim() : basename(absPath, '.md'),
+      workflow_hint: wfMatch ? wfMatch[1] : 'party-auto',
+      declared_status: statusMatch ? statusMatch[1] : 'todo',
+      updated_at: mtimeIso,
+    })
+  }
+  return queued.sort((a, b) => String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')))
 }
 
 export function renderWorkflowDiagramSvg(workflow, { activeNodeId = null } = {}) {
@@ -704,6 +772,16 @@ code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .section h2{margin:0 0 .85rem;font-size:1.05rem;font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:.5rem}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:.85rem}
 .wf-stack{display:flex;flex-direction:column;gap:1rem}
+.kanban-board{display:grid;grid-template-columns:minmax(240px,1fr) minmax(460px,2.15fr) minmax(240px,1fr);gap:1rem;align-items:start}
+@media(max-width:1080px){.kanban-board{grid-template-columns:1fr}}
+.kanban-col{background:rgba(15,23,42,.35);border:1px solid var(--border);border-radius:12px;padding:.85rem;display:flex;flex-direction:column;gap:.7rem;min-height:140px;min-width:0}
+@media(prefers-color-scheme:light){.kanban-col{background:var(--surface2)}}
+.kanban-col-head{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding-bottom:.45rem;border-bottom:1px solid var(--border)}
+.kanban-col-title{font-weight:600;font-size:.92rem;letter-spacing:.02em;display:flex;align-items:center;gap:.4rem}
+.kanban-items{display:flex;flex-direction:column;gap:.65rem;min-width:0}
+.todo-card,.done-card,.doing-wf-card{background:var(--surface2);border:1px solid var(--border);border-radius:11px;padding:.8rem .9rem;display:flex;flex-direction:column;gap:.45rem;min-width:0}
+.doing-wf-card{border-color:color-mix(in srgb,var(--warn) 40%,var(--border))}
+.done-card{border-color:color-mix(in srgb,var(--good) 32%,var(--border))}
 .diagram-wrap{background:#0b1122;border:1px solid var(--border);border-radius:10px;padding:.65rem;overflow-x:auto;cursor:zoom-in}
 .zoom-btn{font-size:.76rem;padding:.24rem .6rem;display:inline-flex;align-items:center;gap:.3rem}
 .diagram-modal{position:fixed;inset:0;z-index:9999;display:none;flex-direction:column;background:rgba(7,11,22,.95);backdrop-filter:blur(6px);color:#e2e8f0}
@@ -717,9 +795,10 @@ code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .diagram-stage.dragging{cursor:grabbing}
 .diagram-canvas{position:absolute;left:0;top:0;transform-origin:0 0}
 .diagram-modal-hint{font-size:.76rem;color:#94a3b8;padding:.4rem 1.25rem;background:#0b1122;border-top:1px solid rgba(148,163,184,.16);display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}
-.card{background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:.9rem 1rem;display:flex;flex-direction:column;gap:.55rem}
-.card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;flex-wrap:wrap}
-.card-title{font-weight:600;font-size:.98rem}
+.card{background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:.9rem 1rem;display:flex;flex-direction:column;gap:.55rem;min-width:0}
+.card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;flex-wrap:wrap;min-width:0}
+.card-head>*{min-width:0;max-width:100%}
+.card-title{font-weight:600;font-size:.98rem;overflow-wrap:anywhere;word-break:break-word;min-width:0}
 .tags{display:flex;flex-wrap:wrap;gap:.32rem}
 .tag{font-size:.74rem;padding:.15rem .48rem;border-radius:6px;background:rgba(148,163,184,.12);border:1px solid var(--border)}
 .script-list{margin:0;padding-left:1.05rem;font-size:.8rem;color:var(--muted)}
@@ -806,7 +885,7 @@ a.nav-link:hover{text-decoration:underline}
     else applyZoomTransform();
   }
 
-  function openDiagramModal(wfId){
+  function openDiagramModal(wfId, activeNodeOverride = null){
     if (!latestState) return;
     const w = (latestState.workflows || []).find((x) => x.id === wfId);
     if (!w) return;
@@ -815,7 +894,7 @@ a.nav-link:hover{text-decoration:underline}
     modal.classList.add('open');
     modal.setAttribute('aria-hidden', 'false');
     const activeRun = (latestState.runs || []).find((r) => (r.status === 'running' || r.status === 'waiting_human') && r.workflow_id === wfId);
-    renderModalDiagram(w, activeRun ? activeRun.current_node : null, { refit: true });
+    renderModalDiagram(w, activeNodeOverride || (activeRun ? activeRun.current_node : null), { refit: true });
   }
 
   function closeDiagramModal(){
@@ -841,9 +920,9 @@ a.nav-link:hover{text-decoration:underline}
       : loopWf + ' loopable · ' + dagWf + ' DAG (no loops)';
     document.getElementById('kpi-sub').textContent = String(c.unique_subagents ?? 0);
     document.getElementById('kpi-sub-sub').textContent = (c.subagent_files ?? 0) + ' files across ' + ((c.harnesses || []).join(', ') || 'no harness');
-    document.getElementById('kpi-runs').textContent = String(c.runs_total ?? 0);
+    document.getElementById('kpi-runs').textContent = String(c.tasks_total ?? c.runs_total ?? 0);
     document.getElementById('kpi-runs-sub').textContent =
-      (c.runs_running ?? 0) + ' running · ' + (c.runs_waiting_human ?? 0) + ' waiting · ' + (c.runs_completed ?? 0) + ' completed · ' + (c.runs_blocked ?? 0) + ' blocked';
+      (c.tasks_todo ?? 0) + ' todo · ' + (c.tasks_doing ?? 0) + ' doing · ' + (c.tasks_done ?? 0) + ' done';
     const laneCount = c.configured_agents ?? 0;
     document.getElementById('kpi-lanes').textContent = String(laneCount);
     const laneNames = Object.entries(state.configured_agents || {}).map(([k, v]) => k + ': ' + v.adapter + '/' + v.model).join(' · ');
@@ -891,29 +970,72 @@ a.nav-link:hover{text-decoration:underline}
             + '</div>';
         }).join('');
 
-    const runsEl = document.getElementById('runs-list');
-    runsEl.innerHTML = (state.runs || []).length === 0
-      ? '<div class="empty">No agent runs recorded yet. Start one with <code>task-run.mjs --prompt "..."</code>.</div>'
-      : state.runs.map((r) => {
+    const kanban = state.kanban || {
+      todo: [],
+      doing: (state.runs || []).filter((r) => r.status === 'running' || r.status === 'waiting_human' || r.status === 'blocked'),
+      done: (state.runs || []).filter((r) => r.status === 'completed'),
+    };
+    const wfById = {};
+    for (const w of (state.workflows || [])) wfById[w.id] = w;
+
+    document.getElementById('todo-count').textContent = String((kanban.todo || []).length);
+    document.getElementById('doing-count').textContent = String((kanban.doing || []).length);
+    document.getElementById('done-count').textContent = String((kanban.done || []).length);
+
+    document.getElementById('kanban-todo').innerHTML = (kanban.todo || []).length === 0
+      ? '<div class="empty">No queued specs. Run <code>/task-add "..."</code> to queue work.</div>'
+      : kanban.todo.map((t) => '<div class="todo-card">'
+          + '<div class="card-head"><div class="card-title">' + esc(t.title) + '</div><span class="pill accent">' + esc(t.workflow_hint || 'party-auto') + '</span></div>'
+          + '<div class="subpath"><code>' + esc(t.spec_path) + '</code></div>'
+          + '<div class="cmd-box">Run: <code>/task-run ' + esc(t.spec_path) + '</code></div>'
+          + '</div>').join('');
+
+    document.getElementById('kanban-doing').innerHTML = (kanban.doing || []).length === 0
+      ? '<div class="empty">No active workflow running right now. Pick a Todo spec or start <code>/task-run "&lt;prompt&gt;"</code>.</div>'
+      : kanban.doing.map((r) => {
+          const wfObj = wfById[r.workflow_id] || null;
           const hops = (r.recent_hops || []).map((h) => '<li>hop ' + esc(h.hop_index) + ' [<code>' + esc(h.node_id) + '</code>] → <strong>' + esc(h.verdict || h.event) + '</strong>' + (h.verdict_source ? ' (' + esc(h.verdict_source) + ')' : '') + (h.receipt_identity ? ' · receipt: <code>' + esc(h.receipt_identity) + '</code>' : '') + '</li>').join('');
           const nextCmd = r.pending_gate
-            ? '<div class="cmd-box">Pending gate (' + esc(r.pending_gate.node_id) + '):<br><code>node plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs --resume ' + esc(r.token_id) + ' --answer approved</code></div>'
+            ? '<div class="cmd-box">Gate <code>' + esc(r.pending_gate.node_id) + '</code>:<br><code>node plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs --answer ' + esc(r.token_id) + ' --hop ' + esc(r.pending_gate.hop_index) + ' --question-hash ' + esc(r.pending_gate.question_hash) + ' --outcome approved --text "approved" --resume</code></div>'
             : '';
           const blockBox = r.block_reason ? '<div class="cmd-box">Blocked: ' + esc(r.block_reason) + '</div>' : '';
-          return '<div class="run-card"><div class="card-head"><div><span class="card-title">' + esc(r.token_id) + '</span> <span class="tag">' + esc(r.workflow_id || '-') + '</span> <span class="tag">node: ' + esc(r.current_node || '-') + '</span> <span class="tag">hops: ' + esc(r.hops ?? 0) + '</span></div><span class="pill ' + statusClass(r.status) + '">' + esc(r.status) + '</span></div>'
-            + (r.prompt ? '<div class="subpath">Prompt: ' + esc(r.prompt) + '</div>' : '')
+          const diagramBlock = wfObj
+            ? '<div class="diagram-wrap" data-zoom-wf="' + esc(wfObj.id) + '" data-zoom-node="' + esc(r.current_node || '') + '" title="Click to zoom live workflow">' + renderWorkflowDiagramSvg(wfObj, { activeNodeId: r.current_node || null }) + '</div>'
+            : '<div class="subpath">Workflow diagram unavailable for <code>' + esc(r.workflow_id || '-') + '</code></div>';
+          const zoomBtn = wfObj
+            ? '<button class="btn zoom-btn" type="button" data-zoom-wf="' + esc(wfObj.id) + '" data-zoom-node="' + esc(r.current_node || '') + '">&#x26F6; Fullscreen</button>'
+            : '';
+          return '<div class="doing-wf-card">'
+            + '<div class="card-head"><div><div class="card-title">' + esc(r.token_id) + '</div><div class="subpath"><span class="tag">' + esc(r.workflow_id || '-') + '</span> <span class="tag">active node: <strong>' + esc(r.current_node || '-') + '</strong></span> <span class="tag">hops: ' + esc(r.hops ?? 0) + '</span></div></div><div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap"><span class="pill ' + statusClass(r.status) + '">' + esc(r.status) + '</span>' + zoomBtn + '</div></div>'
+            + (r.prompt ? '<div style="font-size:.82rem">' + esc(r.prompt) + '</div>' : '')
+            + (r.spec_path ? '<div class="subpath">spec: <code>' + esc(r.spec_path) + '</code></div>' : '')
+            + diagramBlock
             + (r.latest_receipt ? '<div class="subpath">Verified identity: <code>' + esc(r.latest_receipt) + '</code></div>' : '')
             + (hops ? '<ul class="hop-list">' + hops + '</ul>' : '')
             + nextCmd + blockBox + '</div>';
+        }).join('');
+
+    document.getElementById('kanban-done').innerHTML = (kanban.done || []).length === 0
+      ? '<div class="empty">No completed tasks yet.</div>'
+      : kanban.done.map((r) => {
+          const hops = (r.recent_hops || []).slice(-3).map((h) => '<li>hop ' + esc(h.hop_index) + ' [<code>' + esc(h.node_id) + '</code>] → <strong>' + esc(h.verdict || h.event) + '</strong></li>').join('');
+          return '<div class="done-card">'
+            + '<div class="card-head"><div class="card-title">' + esc(r.token_id) + '</div><span class="pill good">' + esc(r.status) + '</span></div>'
+            + '<div class="tags"><span class="tag">' + esc(r.workflow_id || '-') + '</span><span class="tag">hops: ' + esc(r.hops ?? 0) + '</span></div>'
+            + (r.prompt ? '<div style="font-size:.82rem">' + esc(r.prompt) + '</div>' : '')
+            + (r.spec_path ? '<div class="subpath">spec: <code>' + esc(r.spec_path) + '</code></div>' : '')
+            + (r.latest_receipt ? '<div class="subpath">receipt: <code>' + esc(r.latest_receipt) + '</code></div>' : '')
+            + (hops ? '<ul class="hop-list">' + hops + '</ul>' : '')
+            + '</div>';
         }).join('');
   }
 
   const initial = JSON.parse(document.getElementById('initial-state').textContent);
   render(initial);
 
-  document.getElementById('workflows-list').addEventListener('click', (ev) => {
+  document.addEventListener('click', (ev) => {
     const trigger = ev.target && ev.target.closest ? ev.target.closest('[data-zoom-wf]') : null;
-    if (trigger) openDiagramModal(trigger.getAttribute('data-zoom-wf'));
+    if (trigger) openDiagramModal(trigger.getAttribute('data-zoom-wf'), trigger.getAttribute('data-zoom-node') || null);
   });
   document.getElementById('zoom-in-btn').addEventListener('click', () => zoomAt(1.25));
   document.getElementById('zoom-out-btn').addEventListener('click', () => zoomAt(0.8));
@@ -1021,13 +1143,26 @@ ${css}
   <section class="kpis" aria-label="Project Summary">
     <div class="kpi"><div class="kpi-label">Workflows</div><div id="kpi-wf" class="kpi-val">${state.counts.workflows}</div><div id="kpi-wf-sub" class="kpi-sub"></div></div>
     <div class="kpi"><div class="kpi-label">Subagents</div><div id="kpi-sub" class="kpi-val">${state.counts.unique_subagents}</div><div id="kpi-sub-sub" class="kpi-sub"></div></div>
-    <div class="kpi"><div class="kpi-label">Task Runs</div><div id="kpi-runs" class="kpi-val">${state.counts.runs_total}</div><div id="kpi-runs-sub" class="kpi-sub"></div></div>
+    <div class="kpi"><div class="kpi-label">Task Board</div><div id="kpi-runs" class="kpi-val">${state.counts.tasks_total ?? state.counts.runs_total}</div><div id="kpi-runs-sub" class="kpi-sub"></div></div>
     <div class="kpi"><div class="kpi-label">Configured Lanes</div><div id="kpi-lanes" class="kpi-val">${state.counts.configured_agents}</div><div id="kpi-lanes-sub" class="kpi-sub"></div></div>
   </section>
 
   <section class="section">
-    <h2><span>Live Task Runs</span></h2>
-    <div id="runs-list"></div>
+    <h2><span>Task Board (Todo &rarr; Doing &rarr; Done)</span></h2>
+    <div class="kanban-board">
+      <div class="kanban-col">
+        <div class="kanban-col-head"><span class="kanban-col-title">Todo</span><span id="todo-count" class="pill accent">0</span></div>
+        <div id="kanban-todo" class="kanban-items"></div>
+      </div>
+      <div class="kanban-col">
+        <div class="kanban-col-head"><span class="kanban-col-title">Doing (Live Workflow)</span><span id="doing-count" class="pill warn">0</span></div>
+        <div id="kanban-doing" class="kanban-items"></div>
+      </div>
+      <div class="kanban-col">
+        <div class="kanban-col-head"><span class="kanban-col-title">Done</span><span id="done-count" class="pill good">0</span></div>
+        <div id="kanban-done" class="kanban-items"></div>
+      </div>
+    </div>
   </section>
 
   <section class="section">

@@ -44,10 +44,15 @@ Send this repository link to your AI coding agent (`Claude Code`, `ZCode`, `Code
 
    If `bootstrap` reports `needsConfig: true`, run `tmux-teams:lane-setup` (or pass `--review-gate-mode opencode-free`).
 
-3. **Start & execute a task in 1 command** (1 command to start; pauses at human `grill_gate` checkpoints and prints the exact `--answer ... --resume` command):
+3. **Queue or run tasks (`task-add` / `task-run`):** Accepts either `{path-of-specs-file}` or `{prompt}` (1 command to start; pauses at human `grill_gate` checkpoints and prints the exact `--answer ... --resume` command):
 
    ```bash
-   node <plugin-root>/skills/tmux-teams/scripts/task-run.mjs --project-root <repo> --prompt "Add feature X" --json
+   # Queue a spec into docs/specs/ (`Todo` column on Live Dashboard)
+   node <plugin-root>/skills/tmux-teams/scripts/task-run.mjs --project-root <repo> --add "Add feature X" --json
+
+   # Execute by spec file path OR direct prompt
+   node <plugin-root>/skills/tmux-teams/scripts/task-run.mjs --project-root <repo> "docs/specs/2026-12-09-add-feature-x.md" --json
+   node <plugin-root>/skills/tmux-teams/scripts/task-run.mjs --project-root <repo> "Add feature X" --json
    ```
 
 ### Classic Team-Based Quick Start (`mode: "team"`)
@@ -93,12 +98,14 @@ Send this repository link to your AI coding agent (`Claude Code`, `ZCode`, `Code
 The review gate declares no OS sandbox; why, and what it checks instead, is
 [ADR 0006](plugins/tmux-teams/docs/adr/0006-the-review-gate-stops-declaring-bwrap.md).
 
-## 4. The twenty skills
+## 4. The twenty-two skills
 
 **Entry and orchestration**
 
 - `tmux-teams:tmux-teams` — you are the PM: dispatch, completion detection, capture, the mailbox contract, the delivery loop.
-- `tmux-teams:tmux-teams-setup` — verify and install free prerequisites (`bmad-method`, OpenCode v2, `bmad-party-mode`, Python runtime) and inspect local plugin caches.
+- `tmux-teams:tmux-teams-setup` — verify and install free prerequisites (`bmad-method`, OpenCode v2, `bmad-party-mode`, Python runtime), generate 5-harness subagents, create `.tmux-teams/workflow.json`, and open Live Dashboard.
+- `tmux-teams:task-run` — create and execute workflow tasks from `{path-of-specs-file}` or `{prompt}`, handle human grill gates, and deliver via worktree merge.
+- `tmux-teams:task-add` — queue structured task specs into `docs/specs/` so they appear in the Live Dashboard `Todo` column ready for `/task-run`.
 
 **Advisors**
 

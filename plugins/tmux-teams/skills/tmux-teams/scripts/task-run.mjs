@@ -4,7 +4,7 @@
 //
 // Zero runtime dependencies: Node 20+ built-ins only.
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -83,6 +83,10 @@ export function parseTaskRunArgs(argv) {
     projectRoot: process.cwd(),
     prompt: null,
     spec: null,
+    input: null,
+    title: null,
+    body: null,
+    add: false,
     workflow: 'party-auto',
     specOnly: false,
     mode: undefined,
@@ -104,6 +108,7 @@ export function parseTaskRunArgs(argv) {
     if (flag === '--help' || flag === '-h') opts.help = true
     else if (flag === '--spec-only') opts.specOnly = true
     else if (flag === '--auto-merge') opts.autoMerge = true
+    else if (flag === '--add') opts.add = true
     else if (flag === '--json') opts.json = true
     else if (flag === '--resume') {
       const next = args[0]
@@ -115,6 +120,7 @@ export function parseTaskRunArgs(argv) {
     }
     else if (
       flag === '--project-root' || flag === '--prompt' || flag === '--spec'
+      || flag === '--title' || flag === '--body'
       || flag === '--workflow' || flag === '--mode' || flag === '--token'
       || flag === '--answer' || flag === '--hop'
       || flag === '--question-hash' || flag === '--outcome' || flag === '--text'
@@ -125,6 +131,8 @@ export function parseTaskRunArgs(argv) {
       if (flag === '--project-root') opts.projectRoot = value
       else if (flag === '--prompt') opts.prompt = value
       else if (flag === '--spec') opts.spec = value
+      else if (flag === '--title') opts.title = value
+      else if (flag === '--body') opts.body = value
       else if (flag === '--workflow') opts.workflow = value
       else if (flag === '--mode') opts.mode = value
       else if (flag === '--token') opts.token = value
@@ -138,6 +146,9 @@ export function parseTaskRunArgs(argv) {
       else if (flag === '--outcome') opts.outcome = value
       else if (flag === '--text') opts.text = value
       else opts.actor = value
+    } else if (!flag.startsWith('-')) {
+      if (opts.input !== null) return { error: `unexpected extra argument ${flag}` }
+      opts.input = flag
     } else {
       return { error: `unknown option ${flag}` }
     }
@@ -166,6 +177,75 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       code: 'team_mode_use_admit',
       mode: 'team',
       reason: 'repository is running in team mode (.tmux-teams/graph.json); use admit.mjs and loop-runner.mjs',
+    }
+  }
+
+  // Resolve positional `{path-of-specs-file} | {prompt}` when explicit flags were omitted
+  let effectiveSpec = opts.spec
+  let effectivePrompt = opts.prompt
+  if (opts.input && !effectiveSpec && !effectivePrompt) {
+    if (opts.add) {
+      effectivePrompt = opts.input
+    } else {
+      const candidateAbs = isAbsolute(opts.input) ? resolve(opts.input) : resolve(repo, opts.input)
+      const rel = relative(repo, candidateAbs)
+      const insideRepo = Boolean(rel && !rel.startsWith('..') && !isAbsolute(rel))
+      if (insideRepo && existsSync(candidateAbs)) {
+        try {
+          if (statSync(candidateAbs).isFile()) effectiveSpec = opts.input
+          else effectivePrompt = opts.input
+        } catch {
+          effectivePrompt = opts.input
+        }
+      } else {
+        effectivePrompt = opts.input
+      }
+    }
+  }
+
+  // Queue a new spec into docs/specs/ (`task-add`) without executing the workflow
+  if (opts.add) {
+    const requestText = String(effectivePrompt || opts.title || '').trim()
+    if (!requestText) {
+      return {
+        ok: false,
+        exitCode: 2,
+        code: 'missing_input',
+        reason: '--add requires a prompt/title describing the task to queue',
+      }
+    }
+    const specTitle = String(opts.title || requestText).trim().replace(/\s+/g, ' ')
+    const extraBody = opts.body ? `\n${String(opts.body).trim()}\n` : ''
+    const queuedMarkdown = [
+      `# Spec: ${specTitle}`,
+      '',
+      `- status: todo`,
+      `- workflow: ${opts.workflow}`,
+      `- created_at: ${new Date().toISOString()}`,
+      '',
+      '## Goal / Request',
+      requestText,
+      ...(extraBody ? ['', extraBody.trim()] : []),
+      '',
+      '## Acceptance Criteria',
+      '- [ ] Implementation matches the stated goal cleanly',
+      '- [ ] Automated verification (`verify` node) exits 0',
+      '- [ ] Completion review passes before merge',
+      '',
+    ].join('\n')
+    const saved = persistApprovedSpec(repo, {
+      slugSeed: specTitle,
+      content: queuedMarkdown,
+    })
+    return {
+      ok: true,
+      exitCode: 0,
+      status: 'queued',
+      token_id: null,
+      workflow_id: opts.workflow,
+      spec_path: saved.specPath,
+      spec_hash: saved.specHash,
+      next_command: `node ${fileURLToPath(import.meta.url)} --project-root ${JSON.stringify(repo)} --workflow ${opts.workflow} ${JSON.stringify(saved.specPath)} --json`,
     }
   }
 
@@ -277,33 +357,33 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
     return attachNextCommand(repo, { ok: res.ok, exitCode: res.ok ? 0 : 1, ...res })
   }
 
-  // New task from --spec or --prompt
-  if (!opts.spec && !opts.prompt) {
-    return { ok: false, exitCode: 2, code: 'missing_input', reason: 'provide --prompt <text>, --spec <path>, --resume <token>, or --answer <token>' }
+  // New task from --spec or --prompt (or positional input)
+  if (!effectiveSpec && !effectivePrompt) {
+    return { ok: false, exitCode: 2, code: 'missing_input', reason: 'provide {path-of-specs-file} | {prompt}, --prompt <text>, --spec <path>, --add <text>, --resume <token>, or --answer <token>' }
   }
 
   let specPath = null
   let specHash = null
-  if (opts.spec) {
-    const absSpec = isAbsolute(opts.spec) ? resolve(opts.spec) : resolve(repo, opts.spec)
+  if (effectiveSpec) {
+    const absSpec = isAbsolute(effectiveSpec) ? resolve(effectiveSpec) : resolve(repo, effectiveSpec)
     const relSpec = relative(repo, absSpec)
     if (!relSpec || relSpec.startsWith('..') || isAbsolute(relSpec) || relSpec.split(sep)[0] === '..') {
-      return { ok: false, exitCode: 1, code: 'unsafe_spec_path', reason: `spec path must stay inside project root: ${opts.spec}` }
+      return { ok: false, exitCode: 1, code: 'unsafe_spec_path', reason: `spec path must stay inside project root: ${effectiveSpec}` }
     }
     if (!existsSync(absSpec)) {
-      return { ok: false, exitCode: 1, code: 'spec_not_found', reason: `spec file not found: ${opts.spec}` }
+      return { ok: false, exitCode: 1, code: 'spec_not_found', reason: `spec file not found: ${effectiveSpec}` }
     }
     specPath = relSpec
     specHash = sha256Text(readFileSync(absSpec, 'utf8'))
   }
 
-  const tokenId = opts.token || generateTokenId(opts.spec || opts.prompt)
+  const tokenId = opts.token || generateTokenId(effectiveSpec || effectivePrompt)
   const res = await runAgentWorkflow(repo, {
     tokenId,
     workflowId: opts.workflow,
     specPath,
     specHash,
-    prompt: opts.prompt ?? '',
+    prompt: effectivePrompt ?? '',
     autoMerge: opts.autoMerge,
     executors,
   })
@@ -322,7 +402,8 @@ function attachNextCommand(repo, result) {
 }
 
 const USAGE = [
-  'usage: node task-run.mjs --project-root <repo> (--prompt <text> | --spec <path>) [--workflow party-auto] [--spec-only] [--mode agent|team] [--auto-merge] [--json]',
+  'usage: node task-run.mjs --project-root <repo> (<spec-path> | <prompt> | --prompt <text> | --spec <path>) [--workflow party-auto] [--spec-only] [--mode agent|team] [--auto-merge] [--json]',
+  '       node task-run.mjs --project-root <repo> --add <prompt> [--title <title>] [--body <text>] [--workflow party-auto] [--json]',
   '       node task-run.mjs --project-root <repo> --resume <token_id> [--auto-merge] [--json]',
   '       node task-run.mjs --project-root <repo> --answer <token_id> --hop <n> --question-hash <h> --outcome <o> --text <answer> [--actor human:operator] [--spec-only] [--resume <token_id>] [--json]',
 ].join('\n')
@@ -343,6 +424,8 @@ export async function runTaskCli(argv, { out = console.log, err = console.error,
     out(JSON.stringify(result, null, 2))
   } else if (!result.ok) {
     err(`${result.code || 'error'}: ${result.reason || 'task-run failed'}`)
+  } else if (result.status === 'queued') {
+    out(`task-add: status=queued spec=${result.spec_path}`)
   } else {
     out(`task-run [${result.token_id}]: status=${result.status}${result.spec_path ? ` spec=${result.spec_path}` : ''}`)
   }
