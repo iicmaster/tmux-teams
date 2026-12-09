@@ -95,5 +95,6 @@ export API_WIKI_TOOLS_DIR=~/.cache/api-wiki-tools
 ## ข้อจำกัด v1
 
 - `runtime_check = not_run` → `STATIC_ONLY` (`INVENTORY_UNRESOLVED`)
-- ไม่รัน PHP/Laravel/runtime ใดๆ ของแอปเป้าหมาย — Node.js stdlib ล้วน
+- ไม่รัน PHP/Laravel/Go/runtime ใดๆ ของแอปเป้าหมาย — Node.js stdlib ล้วน
+- inventory backend มาจาก `api-contract` extractor: Laravel, CodeIgniter 3 และ Go gin (`go.mod`; route ของ Go มี `test_binding: unresolved` ใน v1)
 - `--strict-diagrams` บังคับเฉพาะเอกสารที่มีบล็อก ```` ```mermaid ```` ใน `## Sequence` / `## Flow` (ตรวจ syntax header, ห้าม external URL, และต้องมี `%% @trace` บนบรรทัดลูกศร)

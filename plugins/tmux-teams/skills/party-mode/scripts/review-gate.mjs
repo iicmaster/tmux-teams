@@ -3,7 +3,7 @@
 import { open } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { ACP_REVIEW_LIMITS, prepareReviewPacket, runAcpReview, ReviewTransportError } from './acp-review-client.mjs'
+import { ACP_REVIEW_LIMITS, VALID_REVIEW_STAGES, prepareReviewPacket, runAcpReview, ReviewTransportError } from './acp-review-client.mjs'
 // GitHub #43: this file used to need five separate collision-evidence
 // imports (provenFamilyKeysCollide, provenLaunchSignature,
 // launchDeclaredButUnreadable, routingDeclaration, alongside
@@ -257,6 +257,7 @@ async function defaultLaneRunner(profile, packet, deps, precomputedEnv = null) {
     env,
     timeoutMs: deps.timeoutMs,
     targetRepository: deps.targetRepository,
+    ...(deps.expectedStage !== undefined ? { expectedStage: deps.expectedStage } : {}),
   })
 }
 
@@ -457,6 +458,7 @@ export async function runReviewGate(packet, {
   planFallback: fallbackPlanner = planFallback,
   policyMode: optionPolicyMode,
   tier: optionTier,
+  expectedStage: optionExpectedStage,
   timeoutMs,
   targetRepository,
 } = {}) {
@@ -464,6 +466,16 @@ export async function runReviewGate(packet, {
   const tier = optionTier ?? process.env.REVIEW_GATE_TIER ?? 'default'
   if (!REVIEW_POLICY_MODES.includes(policyMode)) {
     throw new ReviewTransportError('policy', 'unsupported review policy mode')
+  }
+  const expectedStage = optionExpectedStage !== undefined
+    ? optionExpectedStage
+    : process.env.REVIEW_GATE_EXPECTED_STAGE
+  if (expectedStage !== undefined && !VALID_REVIEW_STAGES.has(expectedStage)) {
+    throw new ReviewTransportError('input', 'expected review stage is invalid')
+  }
+  if (expectedStage !== undefined &&
+      packet?.review_gate?.review_scope?.stage !== expectedStage) {
+    throw new ReviewTransportError('input', 'review scope stage does not match runner expected stage')
   }
   const { primary, all, plan } = choosePanel(profiles, packet, planner, policyMode, tier)
   let activePlan = plan
@@ -477,6 +489,7 @@ export async function runReviewGate(packet, {
     customAgyModelsResolver: typeof agyModelsResolver === 'function',
     timeoutMs,
     targetRepository,
+    expectedStage,
   }
   const preparedPrimary = primary.map(profile => resolvePrimaryAgyDefault(profile, deps))
   const settled = await Promise.allSettled(preparedPrimary.map(entry => defaultLaneRunner(entry.profile, packet, deps, entry.env)))
