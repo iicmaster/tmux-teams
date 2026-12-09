@@ -615,15 +615,35 @@ export function extractGo(repoRoot, rootRel = '.', appId = null) {
     const f = fn.file;
     for (const a of classify(fn, v).args) {
       if (a.pos <= from || a.pos >= pos) continue;
-      const callee = /(?:([A-Za-z_]\w*)\s*\.\s*)?([A-Za-z_]\w*)\s*$/.exec(f.masked.slice(Math.max(0, a.open - 120), a.open));
+      const callee = /(?<![\w.])(?:([A-Za-z_]\w*)\s*\.\s*)?([A-Za-z_]\w*)\s*$/.exec(f.masked.slice(Math.max(0, a.open - 120), a.open));
       const close = matchParen(f.masked, a.open);
       const idx = close === -1 ? -1 : splitArgs(f.code, f.masked, a.open + 1, close).findIndex((x) => x.pos === a.pos);
       let cands = [];
       if (callee && idx !== -1) {
         const [, q, n] = callee;
-        if (!q) cands = funcs.filter((x) => x.file.dir === f.dir && !x.recvType && x.name === n);
-        else if (f.imports.has(q) && !pkgNameErr(fn, q)) cands = funcs.filter((x) => x.file.dir === pkgDirOf(f.imports.get(q)) && !x.recvType && x.name === n);
-        else cands = funcs.filter((x) => x.recvType && x.name === n);
+        if (!q) {
+          cands = pkgNameErr(fn, n) ? [] : funcs.filter((x) => x.file.dir === f.dir && !x.recvType && x.name === n);
+        } else if (f.imports.has(q) && !pkgNameErr(fn, q)) {
+          cands = funcs.filter((x) => x.file.dir === pkgDirOf(f.imports.get(q)) && !x.recvType && x.name === n);
+        } else {
+          let recvTypes = null;
+          if (fn.recvName === q && fn.recvType) {
+            const rc = classify(fn, q);
+            if (rc.bad.length === 0 && rc.binds.length === 1) recvTypes = [{ dir: f.dir, type: fn.recvType }];
+          } else {
+            const rt = typesOfIdent(f, fn, q, a.pos, 0);
+            if (rt && rt.types.length > 0 && (!rt.range || (a.pos >= rt.range.start && a.pos <= rt.range.end))) {
+              recvTypes = rt.types;
+            }
+          }
+          if (recvTypes) {
+            for (const rt of recvTypes) {
+              const hits = funcs.filter((x) => x.file.dir === rt.dir && x.recvType === rt.type && x.name === n);
+              if (hits.length === 0) { cands = []; break; }
+              cands.push(...hits);
+            }
+          }
+        }
       }
       const safe = cands.length > 0 && cands.every((c) => {
         const pn = c.params[idx];

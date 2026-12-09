@@ -858,3 +858,56 @@ func h(c *gin.Context) {}
   assert.equal(r['GET /after'].state, 'resolved_static', JSON.stringify(r['GET /after'].reasons));
   assert.equal(r['GET /m'].state, 'resolved_static', JSON.stringify(r['GET /m'].reasons));
 });
+
+test('r5-fix: external receiver ที่ชื่อ method ชนกับ method ใน module ต้อง fail closed (receiver_escapes_to_call)', (t) => {
+  const root = miniRepo(t, {
+    'main.go': `package main
+
+import (
+	"example.org/ext"
+	"github.com/gin-gonic/gin"
+)
+
+type Local struct{}
+
+func (l *Local) RegisterRoutes(r gin.IRouter) {
+	r.GET("/local", h)
+}
+
+func main() {
+	r := gin.New()
+	var router ext.Router
+	router.RegisterRoutes(r)
+	r.GET("/ping", h)
+}
+
+func fromExt() {
+	r := gin.New()
+	router := ext.NewRouter()
+	router.RegisterRoutes(r)
+	r.GET("/extcall", h)
+}
+
+func chainedRecv() {
+	r := gin.New()
+	var srv ext.Server
+	srv.router.RegisterRoutes(r)
+	r.GET("/srv", h)
+}
+
+func validLocal() {
+	r := gin.New()
+	l := &Local{}
+	l.RegisterRoutes(r)
+	r.GET("/ok", h)
+}
+
+func h(c *gin.Context) {}
+`,
+  });
+  const r = byEndpoint(extractGo(root, '.', 'api').routes);
+  assert.deepEqual(codesOf(r['GET /ping']), ['receiver_escapes_to_call']);
+  assert.deepEqual(codesOf(r['GET /extcall']), ['receiver_escapes_to_call']);
+  assert.deepEqual(codesOf(r['GET /srv']), ['receiver_escapes_to_call']);
+  assert.equal(r['GET /ok'].state, 'resolved_static', JSON.stringify(r['GET /ok'].reasons));
+});
