@@ -13,6 +13,7 @@ import { delimiter, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { OPENCODE_PACKAGE_SPEC } from '../../party-mode/scripts/review-profiles.mjs'
+import { REVIEW_POLICY_MODES, REVIEW_TIERS } from '../../party-mode/scripts/review-policy.mjs'
 import { readAgentWorkflow } from './agent-workflow.mjs'
 import { AGENT_ID_RE } from './workflow-graph.mjs'
 
@@ -1273,9 +1274,31 @@ export async function runAgentWorkflow(repo, {
 
     let state = ledger.state
     const isFreshRun = ledger.absent
-    let effectiveReviewGateMode = reviewGateMode ?? state?.reviewGateMode ?? null
-    let effectiveReviewTier = reviewTier ?? state?.reviewTier ?? null
+    let effectiveReviewGateMode = null
+    let effectiveReviewTier = null
     if (ledger.absent) {
+      const envMode = process.env.REVIEW_GATE_MODE || 'tiered'
+      const envTier = process.env.REVIEW_GATE_TIER || 'default'
+      effectiveReviewGateMode = reviewGateMode ?? envMode
+      effectiveReviewTier = reviewTier ?? envTier
+      if (!REVIEW_POLICY_MODES.includes(effectiveReviewGateMode)) {
+        return {
+          ok: false,
+          status: 'blocked',
+          code: 'invalid_review_policy',
+          token_id: tokenId,
+          reason: `unsupported review_gate_mode: ${effectiveReviewGateMode}`,
+        }
+      }
+      if (!REVIEW_TIERS.includes(effectiveReviewTier)) {
+        return {
+          ok: false,
+          status: 'blocked',
+          code: 'invalid_review_policy',
+          token_id: tokenId,
+          reason: `unsupported review_tier: ${effectiveReviewTier}`,
+        }
+      }
       appendAgentRunEvent(repo, tokenId, {
         run_id: runId,
         workflow_id: workflowId,
@@ -1287,8 +1310,8 @@ export async function runAgentWorkflow(repo, {
         spec_hash: specHash,
         prompt: prompt || null,
         workflow_digest: wfRes.value.source_digest ?? null,
-        review_gate_mode: reviewGateMode ?? null,
-        review_tier: reviewTier ?? null,
+        review_gate_mode: effectiveReviewGateMode,
+        review_tier: effectiveReviewTier,
         actor: 'runner',
       })
       ledger = readAgentRunLedger(repo, tokenId)
@@ -1296,6 +1319,8 @@ export async function runAgentWorkflow(repo, {
       effectiveReviewGateMode = state.reviewGateMode ?? effectiveReviewGateMode
       effectiveReviewTier = state.reviewTier ?? effectiveReviewTier
     } else {
+      effectiveReviewGateMode = state.reviewGateMode ?? reviewGateMode ?? null
+      effectiveReviewTier = state.reviewTier ?? reviewTier ?? null
       if (state.workflowDigest && wfRes.value.source_digest && state.workflowDigest !== wfRes.value.source_digest) {
         const reason = `workflow ${workflowId} digest changed mid-run (expected ${state.workflowDigest}, got ${wfRes.value.source_digest})`
         appendAgentRunEvent(repo, tokenId, {

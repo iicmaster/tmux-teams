@@ -471,6 +471,7 @@ test('ensureDashboard rejects non-loopback SSRF URLs and stopDashboard refuses u
       const stopWrongSchema = stopDashboard(repo)
       assert.equal(stopWrongSchema.stopped, false)
       assert.equal(stopWrongSchema.reason, 'unverified_state')
+      assert.equal(existsSync(statePath), true, 'live unverified PID state file must be preserved so server is not orphaned')
 
       // 3. ensureDashboard replaces invalid state cleanly without throwing or hitting non-loopback URL
       writeFileSync(statePath, JSON.stringify({

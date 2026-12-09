@@ -1553,14 +1553,17 @@ export function stopDashboard(projectRoot) {
     try {
       process.kill(pid, 'SIGTERM')
       stopped = true
+      try { rmSync(statePath, { force: true }) } catch {}
     } catch {
       stopped = false
       reason = 'kill_failed'
     }
   } else {
     reason = 'unverified_state'
+    if (!Number.isInteger(pid) || !pidAlive(pid)) {
+      try { rmSync(statePath, { force: true }) } catch {}
+    }
   }
-  try { rmSync(statePath, { force: true }) } catch {}
   return { ok: true, stopped, pid: pid ?? null, ...(reason ? { reason } : {}) }
 }
 

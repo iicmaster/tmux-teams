@@ -4,7 +4,7 @@
 //
 // Zero runtime dependencies: Node 20+ built-ins only.
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -47,15 +47,69 @@ export function stripSpecMarkers(content) {
     .trim()
 }
 
+function pathExistsOrSymlink(p) {
+  try {
+    lstatSync(p)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function assertConfinedNoSymlinkPath(rootDir, targetPath, { allowMissingLeaf = true } = {}) {
+  let realRoot
+  try {
+    realRoot = realpathSync(rootDir)
+  } catch (err) {
+    throw new Error(`invalid project root ${rootDir}: ${err.message}`)
+  }
+  const absTarget = resolve(rootDir, targetPath)
+  const rel = relative(rootDir, absTarget)
+  if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel.split(sep).includes('..')) {
+    throw new Error(`spec path must stay inside project root: ${targetPath}`)
+  }
+  const segments = rel.split(sep).filter(Boolean)
+  let cur = rootDir
+  for (let i = 0; i < segments.length; i += 1) {
+    cur = join(cur, segments[i])
+    const isLeaf = i === segments.length - 1
+    let st
+    try {
+      st = lstatSync(cur)
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        if (!isLeaf || allowMissingLeaf) continue
+        throw new Error(`spec path not found: ${targetPath}`)
+      }
+      throw err
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`symlinks are not permitted in spec paths: ${cur}`)
+    }
+    if (!isLeaf && !st.isDirectory()) {
+      throw new Error(`spec ancestor is not a directory: ${cur}`)
+    }
+  }
+  if (!allowMissingLeaf || existsSync(absTarget)) {
+    const realTarget = realpathSync(absTarget)
+    if (realTarget !== realRoot && !realTarget.startsWith(`${realRoot}${sep}`)) {
+      throw new Error(`resolved spec path escapes project root: ${targetPath}`)
+    }
+  }
+  return absTarget
+}
+
 export function planApprovedSpec(targetRoot, { slugSeed, content, dateStr = todayUtc() }) {
+  const specsBase = join(targetRoot, 'docs', 'specs')
+  assertConfinedNoSymlinkPath(targetRoot, specsBase, { allowMissingLeaf: true })
   const baseSlug = slugify(slugSeed)
   let relPath = join('docs', 'specs', `${dateStr}-${baseSlug}.md`)
   let suffix = 2
-  while (existsSync(join(targetRoot, relPath))) {
+  while (pathExistsOrSymlink(join(targetRoot, relPath))) {
     relPath = join('docs', 'specs', `${dateStr}-${baseSlug}-${suffix}.md`)
     suffix += 1
   }
-  const absPath = join(targetRoot, relPath)
+  const absPath = assertConfinedNoSymlinkPath(targetRoot, relPath, { allowMissingLeaf: true })
   const cleaned = stripSpecMarkers(content)
   const text = cleaned ? `${cleaned}\n` : `# Spec: ${slugSeed}\n`
   return {
@@ -68,6 +122,7 @@ export function planApprovedSpec(targetRoot, { slugSeed, content, dateStr = toda
 
 export function persistApprovedSpec(repo, { slugSeed, content, dateStr = todayUtc() }) {
   const planned = planApprovedSpec(repo, { slugSeed, content, dateStr })
+  assertConfinedNoSymlinkPath(repo, planned.absPath, { allowMissingLeaf: true })
   mkdirSync(dirname(planned.absPath), { recursive: true })
   writeFileSync(planned.absPath, planned.text, 'utf8')
   return {
@@ -197,6 +252,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       const insideRepo = Boolean(rel && !rel.startsWith('..') && !isAbsolute(rel))
       if (insideRepo && existsSync(candidateAbs)) {
         try {
+          assertConfinedNoSymlinkPath(repo, candidateAbs, { allowMissingLeaf: false })
           if (statSync(candidateAbs).isFile()) effectiveSpec = opts.input
           else effectivePrompt = opts.input
         } catch {
@@ -274,9 +330,10 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
     const pendingArtifactHash = pendingGate?.artifact_hash
 
     let plannedSpec = null
+    let plannedRoot = repo
     if (pendingNode === 'grill_gate_spec' && opts.outcome === 'approved') {
       const worktreeDir = join(repo, '.tmux-teams', 'worktrees', opts.answer)
-      const targetRoot = (!opts.specOnly && existsSync(worktreeDir)) ? worktreeDir : repo
+      plannedRoot = (!opts.specOnly && existsSync(worktreeDir)) ? worktreeDir : repo
       let draftContent
       if (pendingArtifact) {
         if (!existsSync(pendingArtifact)) {
@@ -289,10 +346,14 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       } else {
         draftContent = `# Approved Spec (${opts.answer})\n\n${opts.text || 'Approved via grill gate.'}\n`
       }
-      plannedSpec = planApprovedSpec(targetRoot, {
-        slugSeed: opts.prompt || ledgerBefore?.state?.prompt || opts.answer,
-        content: draftContent,
-      })
+      try {
+        plannedSpec = planApprovedSpec(plannedRoot, {
+          slugSeed: opts.prompt || ledgerBefore?.state?.prompt || opts.answer,
+          content: draftContent,
+        })
+      } catch (err) {
+        return { ok: false, exitCode: 1, code: 'unsafe_spec_path', reason: err.message }
+      }
     }
 
     const ans = answerAgentGate(repo, {
@@ -311,8 +372,13 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
 
     let persistedSpec = null
     if (plannedSpec) {
-      mkdirSync(dirname(plannedSpec.absPath), { recursive: true })
-      writeFileSync(plannedSpec.absPath, plannedSpec.text, 'utf8')
+      try {
+        assertConfinedNoSymlinkPath(plannedRoot, plannedSpec.absPath, { allowMissingLeaf: true })
+        mkdirSync(dirname(plannedSpec.absPath), { recursive: true })
+        writeFileSync(plannedSpec.absPath, plannedSpec.text, 'utf8')
+      } catch (err) {
+        return { ok: false, exitCode: 1, code: 'unsafe_spec_path', reason: err.message }
+      }
       persistedSpec = {
         specPath: plannedSpec.specPath,
         absPath: plannedSpec.absPath,
@@ -393,8 +459,16 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
     if (!relSpec || relSpec.startsWith('..') || isAbsolute(relSpec) || relSpec.split(sep)[0] === '..') {
       return { ok: false, exitCode: 1, code: 'unsafe_spec_path', reason: `spec path must stay inside project root: ${effectiveSpec}` }
     }
-    if (!existsSync(absSpec)) {
+    if (!pathExistsOrSymlink(absSpec)) {
       return { ok: false, exitCode: 1, code: 'spec_not_found', reason: `spec file not found: ${effectiveSpec}` }
+    }
+    try {
+      assertConfinedNoSymlinkPath(repo, absSpec, { allowMissingLeaf: false })
+    } catch (err) {
+      return { ok: false, exitCode: 1, code: 'unsafe_spec_path', reason: err.message }
+    }
+    if (!statSync(absSpec).isFile()) {
+      return { ok: false, exitCode: 1, code: 'unsafe_spec_path', reason: `spec path is not a regular file: ${effectiveSpec}` }
     }
     specPath = relSpec
     specHash = sha256Text(readFileSync(absSpec, 'utf8'))

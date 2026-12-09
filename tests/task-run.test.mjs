@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -272,5 +272,34 @@ test('--add queues structured spec into docs/specs/ and positional {path-of-spec
     assert.equal(byPrompt.status, 'waiting_human')
     assert.equal(byPrompt.node_id, 'grill_gate_spec')
     assert.match(byPrompt.next_command, /--review-gate-mode strict --review-tier top/)
+
+    // Dangling / escaping symlink under docs/specs/ must NOT overwrite outside project
+    const outsideDir = mkdtempSync(join(tmpdir(), 'taskrun-outside-'))
+    try {
+      const outsideTarget = join(outsideDir, 'escaped.md')
+      const today = new Date().toISOString().slice(0, 10)
+      mkdirSync(join(repo, 'docs', 'specs'), { recursive: true })
+      const danglingLink = join(repo, 'docs', 'specs', `${today}-dangling-symlink-test.md`)
+      symlinkSync(outsideTarget, danglingLink)
+
+      const queuedSafe = await executeTaskRun(
+        parseTaskRunArgs(['--project-root', repo, '--add', '--title', 'Dangling Symlink Test', 'body']),
+      )
+      assert.equal(queuedSafe.ok, true)
+      assert.notEqual(queuedSafe.spec_path, `docs/specs/${today}-dangling-symlink-test.md`)
+      assert.equal(existsSync(outsideTarget), false)
+
+      const realTarget = join(outsideDir, 'real.md')
+      writeFileSync(realTarget, '# Outside\n', 'utf8')
+      const symlinkSpec = join(repo, 'docs', 'specs', 'escape-link.md')
+      symlinkSync(realTarget, symlinkSpec)
+      const refusedSpec = await executeTaskRun(
+        parseTaskRunArgs(['--project-root', repo, '--spec', 'docs/specs/escape-link.md']),
+      )
+      assert.equal(refusedSpec.ok, false)
+      assert.equal(refusedSpec.code, 'unsafe_spec_path')
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true })
+    }
   })
 })

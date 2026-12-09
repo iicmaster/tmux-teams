@@ -806,5 +806,68 @@ test('workflow_digest, review_gate_mode, artifact_hash, and missing spec fail cl
     })
     assert.equal(badPolicy.ok, false)
     assert.equal(badPolicy.code, 'review_policy_mismatch')
+
+    // Env-configured policy (REVIEW_GATE_MODE / REVIEW_GATE_TIER) must persist across pause/resume even if env changes later
+    const savedMode = process.env.REVIEW_GATE_MODE
+    const savedTier = process.env.REVIEW_GATE_TIER
+    process.env.REVIEW_GATE_MODE = 'opencode-free'
+    process.env.REVIEW_GATE_TIER = 'base'
+    let envSeenOnResume = null
+    try {
+      const pausedEnv = await runAgentWorkflow(repo, {
+        tokenId: 'tok_cont_env',
+        workflowId: 'party-auto',
+        specPath: specRel,
+        specHash,
+        executors: {
+          execAgent: ({ agentSpec }) => ({
+            ok: true,
+            outbox_text: 'plan\nAGENT_VERDICT: plan_ready\n',
+            verdict: 'plan_ready',
+            receipt_identity: `${agentSpec.model} (matched)`,
+          }),
+          execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+        },
+      })
+      assert.equal(pausedEnv.status, 'waiting_human')
+      assert.equal(pausedEnv.review_gate_mode, 'opencode-free')
+      assert.equal(pausedEnv.review_tier, 'base')
+      const ansEnv = answerAgentGate(repo, {
+        tokenId: 'tok_cont_env',
+        hopIndex: pausedEnv.hop_index,
+        questionHash: pausedEnv.question_hash,
+        outcome: 'approved',
+        answer: 'go',
+      })
+      assert.equal(ansEnv.ok, true)
+
+      // Flip env before resuming -> runner MUST keep pinned opencode-free + base
+      process.env.REVIEW_GATE_MODE = 'strict'
+      process.env.REVIEW_GATE_TIER = 'top'
+      const resumedEnv = await runAgentWorkflow(repo, {
+        tokenId: 'tok_cont_env',
+        workflowId: 'party-auto',
+        executors: {
+          execAgent: ({ agentSpec }) => ({
+            ok: true,
+            outbox_text: 'done\nAGENT_VERDICT: done\n',
+            verdict: 'done',
+            receipt_identity: `${agentSpec.model} (matched)`,
+          }),
+          execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
+          execReviewGate: ({ reviewGateMode, reviewTier }) => {
+            envSeenOnResume = { reviewGateMode, reviewTier }
+            return { outcome: 'pass', report: { ok: true }, findings: [] }
+          },
+        },
+      })
+      assert.equal(resumedEnv.ok, true, resumedEnv.reason)
+      assert.deepEqual(envSeenOnResume, { reviewGateMode: 'opencode-free', reviewTier: 'base' })
+    } finally {
+      if (savedMode === undefined) delete process.env.REVIEW_GATE_MODE
+      else process.env.REVIEW_GATE_MODE = savedMode
+      if (savedTier === undefined) delete process.env.REVIEW_GATE_TIER
+      else process.env.REVIEW_GATE_TIER = savedTier
+    }
   })
 })
