@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -909,7 +909,24 @@ test('concurrent registerDashboardProject processes do not lose entries and clie
     if (process.platform !== 'win32') {
       assert.equal(statSync(registryPath).mode & 0o777, 0o600)
       assert.equal(statSync(dirname(registryPath)).mode & 0o777, 0o700)
+
+      // Existing non-.tmux-teams shared directory keeps its permissions while registry file remains 0600
+      const sharedDir = join(rootParent, 'shared-dir')
+      mkdirSync(sharedDir, { recursive: true })
+      chmodSync(sharedDir, 0o755)
+      const sharedReg = join(sharedDir, 'custom-reg.json')
+      const sharedRes = registerDashboardProject(projRoots[0], { project_id: 'shared-check' }, { registryPath: sharedReg })
+      assert.ok(sharedRes)
+      assert.equal(statSync(sharedDir).mode & 0o777, 0o755)
+      assert.equal(statSync(sharedReg).mode & 0o777, 0o600)
     }
+
+    // Over-age lock owned by a LIVE PID must never be reclaimed
+    writeFileSync(`${registryPath}.lock`, JSON.stringify({ pid: process.pid, at: Date.now() - 60000 }), 'utf8')
+    const liveLockRes = registerDashboardProject(projRoots[0], { project_id: 'blocked-by-live' }, { registryPath })
+    assert.equal(liveLockRes, null)
+    assert.equal(existsSync(`${registryPath}.lock`), true)
+    rmSync(`${registryPath}.lock`, { force: true })
 
     // Verify rendered client script shell-quotes worktree paths cleanly without backticks
     const dummyHtml = renderDashboardHtml({

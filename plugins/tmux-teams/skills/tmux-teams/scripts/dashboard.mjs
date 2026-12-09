@@ -316,9 +316,10 @@ export function readDashboardRegistry({ registryPath, env = process.env } = {}) 
 function isStaleLockContent(raw, statObj) {
   let owner = null
   try { owner = JSON.parse(raw) } catch {}
-  const deadPid = Number.isInteger(owner?.pid) && !pidAlive(owner.pid)
-  const staleAge = (Number.isFinite(owner?.at) ? Date.now() - owner.at : Date.now() - statObj.mtimeMs) > 5000
-  return deadPid || staleAge
+  if (Number.isInteger(owner?.pid) && owner.pid > 0) {
+    return !pidAlive(owner.pid)
+  }
+  return (Date.now() - statObj.mtimeMs) > 5000
 }
 
 function acquireRegistryLock(lockPath) {
@@ -418,11 +419,14 @@ export function registerDashboardProject(projectRoot, meta = {}, { registryPath,
     try {
       if (lstatSync(parent).isSymbolicLink()) return null
     } catch {}
+    const parentExisted = existsSync(parent)
     mkdirSync(parent, { recursive: true, mode: 0o700 })
     if (lstatSync(parent).isSymbolicLink()) return null
-    try {
-      chmodSync(parent, 0o700)
-    } catch {}
+    if (!parentExisted || basename(parent) === '.tmux-teams') {
+      try {
+        chmodSync(parent, 0o700)
+      } catch {}
+    }
     try {
       if (lstatSync(target).isSymbolicLink()) return null
     } catch {}
