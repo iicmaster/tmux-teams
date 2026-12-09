@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -487,7 +487,52 @@ test('ensureDashboard rejects non-loopback SSRF URLs and stopDashboard refuses u
       })
       assert.equal(ensureRes.reused, false)
       assert.notEqual(ensureRes.pid, process.pid)
+
+      // Host-header check: non-loopback Host header returns 403 Forbidden
+      const badHostRes = await fetch(`${ensureRes.url}api/state`, { headers: { Host: 'evil.example.com' } }).catch(() => null)
+      // fetch in undici forbids overriding Host directly cleanly via raw http; use node:http request below
+      void badHostRes
+      const http = await import('node:http')
+      const portMatch = Number(new URL(ensureRes.url).port)
+      const forbiddenStatus = await new Promise((resolveStatus) => {
+        const req = http.request({ host: '127.0.0.1', port: portMatch, path: '/api/state', headers: { Host: 'evil.example.com' } }, (r) => {
+          resolveStatus(r.statusCode)
+        })
+        req.on('error', () => resolveStatus(0))
+        req.end()
+      })
+      assert.equal(forbiddenStatus, 403)
       stopDashboard(repo)
+
+      // Live PID whose health probe fails preserves dashboard.json and refuses duplicate spawn
+      writeFileSync(statePath, JSON.stringify({
+        schema: 'tmux-teams.dashboard.server',
+        pid: process.pid,
+        port: 1,
+        url: 'http://127.0.0.1:1/',
+        project_root: repo,
+      }), 'utf8')
+      const unverifiedEnsure = await ensureDashboard(repo, {
+        open: false,
+        env: { ...process.env, TMUX_TEAMS_ALLOW_TEST_DASHBOARD: '1', TMUX_TEAMS_NO_OPEN: '1' },
+      })
+      assert.equal(unverifiedEnsure.ok, false)
+      assert.equal(unverifiedEnsure.mode, 'unverified_existing')
+      assert.equal(unverifiedEnsure.reason, 'existing_pid_unhealthy')
+      assert.equal(existsSync(statePath), true, 'live PID state file must be preserved when health probe fails')
+      rmSync(statePath, { force: true })
+
+      // Symlink confinement on writeDashboardSnapshot
+      const outsideHtml = join(mkdtempSync(join(tmpdir(), 'dash-sym-out-')), 'escape.html')
+      try {
+        rmSync(join(repo, '.tmux-teams', DASHBOARD_HTML_FILE), { force: true })
+        symlinkSync(outsideHtml, join(repo, '.tmux-teams', DASHBOARD_HTML_FILE))
+        assert.throws(() => writeDashboardSnapshot(repo), /symlink/)
+        assert.equal(existsSync(outsideHtml), false)
+        rmSync(join(repo, '.tmux-teams', DASHBOARD_HTML_FILE), { force: true })
+      } finally {
+        rmSync(join(outsideHtml, '..'), { recursive: true, force: true })
+      }
     } finally {
       await new Promise((r) => dummySrv.close(r))
     }

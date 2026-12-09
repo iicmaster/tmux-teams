@@ -8,9 +8,9 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import {
-  existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { KANIT_FONT_CSS } from '../assets/kanit/kanit-embedded.mjs'
@@ -1272,11 +1272,48 @@ ${css}
 `
 }
 
+function assertConfinedWritePath(rootDir, targetPath) {
+  const realRoot = realpathSync(rootDir)
+  const absTarget = resolve(rootDir, targetPath)
+  const rel = relative(rootDir, absTarget)
+  if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel.split(sep).includes('..')) {
+    throw new Error(`refusing dashboard write outside project root: ${targetPath}`)
+  }
+  const segments = rel.split(sep).filter(Boolean)
+  let cur = rootDir
+  for (let i = 0; i < segments.length; i += 1) {
+    cur = join(cur, segments[i])
+    const isLeaf = i === segments.length - 1
+    let st
+    try {
+      st = lstatSync(cur)
+    } catch (err) {
+      if (err?.code === 'ENOENT') continue
+      throw err
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`refusing dashboard write through symlink: ${cur}`)
+    }
+    if (!isLeaf && !st.isDirectory()) {
+      throw new Error(`dashboard ancestor is not a directory: ${cur}`)
+    }
+  }
+  const existingParent = dirname(absTarget)
+  if (existsSync(existingParent)) {
+    const realParent = realpathSync(existingParent)
+    if (realParent !== realRoot && !realParent.startsWith(`${realRoot}${sep}`)) {
+      throw new Error(`dashboard parent escapes project root: ${existingParent}`)
+    }
+  }
+  return absTarget
+}
+
 export function writeDashboardSnapshot(projectRoot) {
   const repo = resolve(projectRoot)
   const dir = join(repo, '.tmux-teams')
+  const htmlPath = assertConfinedWritePath(repo, join(dir, DASHBOARD_HTML_FILE))
   mkdirSync(dir, { recursive: true })
-  const htmlPath = join(dir, DASHBOARD_HTML_FILE)
+  assertConfinedWritePath(repo, htmlPath)
   const state = collectDashboardState(repo)
   writeFileSync(htmlPath, renderDashboardHtml(state), 'utf8')
   return { htmlPath, state }
@@ -1285,6 +1322,12 @@ export function writeDashboardSnapshot(projectRoot) {
 export function startDashboardServer(projectRoot, { port = 0, host = '127.0.0.1', stateFile = null } = {}) {
   const repo = resolve(projectRoot)
   const server = createServer((req, res) => {
+    const hostHeader = String(req.headers?.host ?? '').trim().toLowerCase()
+    if (!/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(hostHeader)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Forbidden')
+      return
+    }
     const reqPath = (req.url || '/').split('?')[0]
     if (reqPath === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
@@ -1315,7 +1358,11 @@ export function startDashboardServer(projectRoot, { port = 0, host = '127.0.0.1'
       const boundPort = typeof addr === 'object' && addr ? addr.port : port
       const url = `http://${host}:${boundPort}/`
       if (stateFile) {
+        const relState = relative(repo, resolve(repo, stateFile))
+        const confined = relState && !relState.startsWith('..') && !isAbsolute(relState)
+        if (confined) assertConfinedWritePath(repo, stateFile)
         mkdirSync(dirname(stateFile), { recursive: true })
+        if (confined) assertConfinedWritePath(repo, stateFile)
         writeFileSync(stateFile, JSON.stringify({
           schema: `${DASHBOARD_SCHEMA}.server`,
           pid: process.pid,
@@ -1333,7 +1380,12 @@ export function startDashboardServer(projectRoot, { port = 0, host = '127.0.0.1'
         close: () => new Promise((closeResolve) => {
           server.close(() => {
             if (stateFile && existsSync(stateFile)) {
-              try { unlinkSync(stateFile) } catch {}
+              try {
+                const cur = JSON.parse(readFileSync(stateFile, 'utf8'))
+                if (cur?.pid === process.pid && cur?.port === boundPort) {
+                  unlinkSync(stateFile)
+                }
+              } catch {}
             }
             closeResolve()
           })
@@ -1460,6 +1512,28 @@ export async function ensureDashboard(projectRoot, {
   if (existing && await isHealthyDashboardServer(existing, repo)) {
     active = existing
     reused = true
+  } else if (
+    existing
+    && existing.schema === `${DASHBOARD_SCHEMA}.server`
+    && Number.isInteger(existing.pid)
+    && pidAlive(existing.pid)
+    && canonicalPath(existing.project_root) === canonicalPath(repo)
+    && parseLoopbackDashboardUrl(existing.url, existing.port ?? null)
+  ) {
+    // Existing same-project dashboard PID is alive with valid loopback metadata but failed
+    // its health probe (e.g. transient stall). Preserve custody file and avoid orphan spawn.
+    return {
+      ok: false,
+      mode: 'unverified_existing',
+      htmlPath,
+      statePath,
+      url: existing.url,
+      port: existing.port ?? null,
+      pid: existing.pid,
+      opened: false,
+      reused: false,
+      reason: 'existing_pid_unhealthy',
+    }
   } else {
     if (existsSync(statePath)) {
       try { unlinkSync(statePath) } catch {}

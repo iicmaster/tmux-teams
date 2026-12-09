@@ -47,7 +47,7 @@ Send this repository link to your AI coding agent (`Claude Code`, `ZCode`, `Code
 3. **Queue or run tasks (`task-add` / `task-run`):** Accepts either `{path-of-specs-file}` or `{prompt}` (1 command to start; pauses at human `grill_gate` checkpoints and prints the exact `--answer ... --resume` command):
 
    ```bash
-   # Queue a spec into docs/specs/ (`Todo` column on Live Dashboard)
+   # Queue a spec into docs/specs/ (`Todo` column on Live Dashboard; commit before `--auto-merge`)
    node <plugin-root>/skills/tmux-teams/scripts/task-run.mjs --project-root <repo> --add "Add feature X" --json
 
    # Execute by spec file path OR direct prompt

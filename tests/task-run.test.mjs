@@ -298,6 +298,19 @@ test('--add queues structured spec into docs/specs/ and positional {path-of-spec
       )
       assert.equal(refusedSpec.ok, false)
       assert.equal(refusedSpec.code, 'unsafe_spec_path')
+
+      // --add emits auto-merge note and failed answer leaves no orphan spec file
+      assert.match(queuedSafe.note ?? '', /--auto-merge/)
+      const pFail = await executeTaskRun(
+        parseTaskRunArgs(['--project-root', repo, '--prompt', 'Rollback atomicity test', '--token', 'tok_atomic']),
+        { executors: { execAgent: ({ agentSpec }) => ({ ok: true, outbox_text: 'draft\nAGENT_VERDICT: spec_ready\n', verdict: 'spec_ready', receipt_identity: `${agentSpec.model} (matched)` }) } },
+      )
+      assert.equal(pFail.status, 'waiting_human')
+      const badAns = await executeTaskRun(
+        parseTaskRunArgs(['--project-root', repo, '--answer', 'tok_atomic', '--hop', String(pFail.hop_index), '--question-hash', 'sha256:wrong', '--outcome', 'approved', '--text', 'ok']),
+      )
+      assert.equal(badAns.ok, false)
+      assert.equal(existsSync(join(repo, 'docs', 'specs', `${today}-rollback-atomicity-test.md`)), false)
     } finally {
       rmSync(outsideDir, { recursive: true, force: true })
     }

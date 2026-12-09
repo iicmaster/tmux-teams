@@ -21,4 +21,4 @@ Creates a well-structured spec file in `docs/specs/<YYYY-MM-DD>-<slug>.md` and p
        --json
      ```
    - **Analyst-authored spec (`--spec-only`):** Run `task-run.mjs --project-root <repo> --prompt "<prompt>" --json`, inspect `hop-1-spec_author`, and confirm with `--answer <tok> ... --outcome approved --spec-only --json`.
-3. **Report queued path & next command:** Show the created `docs/specs/<YYYY-MM-DD>-<slug>.md` path, note that it now appears under **Todo** in the Live Dashboard (`<plugin-root>/skills/tmux-teams/scripts/dashboard.mjs open <repo>`), and give the exact `/task-run docs/specs/...` command to start it when ready.
+3. **Report queued path & next command:** Show the created `docs/specs/<YYYY-MM-DD>-<slug>.md` path, note that it now appears under **Todo** in the Live Dashboard (`<plugin-root>/skills/tmux-teams/scripts/dashboard.mjs open <repo>`), remind the operator to commit the queued spec before running with `--auto-merge` (or omit `--auto-merge` if leaving specs uncommitted on the main tree), and give the exact `/task-run docs/specs/...` command to start it when ready.

@@ -4,7 +4,7 @@
 //
 // Zero runtime dependencies: Node 20+ built-ins only.
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -306,6 +306,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       workflow_id: opts.workflow,
       spec_path: saved.specPath,
       spec_hash: saved.specHash,
+      note: 'Commit queued docs/specs/*.md files before running with --auto-merge (or omit --auto-merge to merge manually from tmux-teams/<token>).',
       next_command: `node ${fileURLToPath(import.meta.url)} --project-root ${JSON.stringify(repo)} --workflow ${opts.workflow} ${JSON.stringify(saved.specPath)} --json`,
     }
   }
@@ -356,20 +357,6 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       }
     }
 
-    const ans = answerAgentGate(repo, {
-      tokenId: opts.answer,
-      hopIndex: opts.hop,
-      questionHash: opts.questionHash,
-      outcome: opts.outcome,
-      answer: opts.text,
-      specPath: plannedSpec?.specPath ?? null,
-      specHash: plannedSpec?.specHash ?? null,
-      actor: opts.actor,
-    })
-    if (!ans.ok) {
-      return { ok: false, exitCode: 1, ...ans, reason: ans.detail }
-    }
-
     let persistedSpec = null
     if (plannedSpec) {
       try {
@@ -384,6 +371,23 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
         absPath: plannedSpec.absPath,
         specHash: plannedSpec.specHash,
       }
+    }
+
+    const ans = answerAgentGate(repo, {
+      tokenId: opts.answer,
+      hopIndex: opts.hop,
+      questionHash: opts.questionHash,
+      outcome: opts.outcome,
+      answer: opts.text,
+      specPath: plannedSpec?.specPath ?? null,
+      specHash: plannedSpec?.specHash ?? null,
+      actor: opts.actor,
+    })
+    if (!ans.ok) {
+      if (persistedSpec) {
+        try { unlinkSync(persistedSpec.absPath) } catch {}
+      }
+      return { ok: false, exitCode: 1, ...ans, reason: ans.detail }
     }
 
     if (opts.specOnly) {
