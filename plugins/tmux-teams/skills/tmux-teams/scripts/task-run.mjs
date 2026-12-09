@@ -4,7 +4,10 @@
 //
 // Zero runtime dependencies: Node 20+ built-ins only.
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync,
+  readFileSync, realpathSync, statSync, unlinkSync, writeSync,
+} from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -122,15 +125,58 @@ export function planApprovedSpec(targetRoot, { slugSeed, content, dateStr = toda
 }
 
 export function persistApprovedSpec(repo, { slugSeed, content, dateStr = todayUtc() }) {
-  const planned = planApprovedSpec(repo, { slugSeed, content, dateStr })
-  assertConfinedNoSymlinkPath(repo, planned.absPath, { allowMissingLeaf: true })
-  mkdirSync(dirname(planned.absPath), { recursive: true })
-  writeFileSync(planned.absPath, planned.text, 'utf8')
-  return {
-    specPath: planned.specPath,
-    absPath: planned.absPath,
-    specHash: planned.specHash,
+  const specsBase = join(repo, 'docs', 'specs')
+  assertConfinedNoSymlinkPath(repo, specsBase, { allowMissingLeaf: true })
+  mkdirSync(specsBase, { recursive: true })
+  assertConfinedNoSymlinkPath(repo, specsBase, { allowMissingLeaf: false })
+
+  const baseSlug = slugify(slugSeed)
+  const cleaned = stripSpecMarkers(content)
+  const text = cleaned ? `${cleaned}\n` : `# Spec: ${slugSeed}\n`
+  const payload = Buffer.from(text, 'utf8')
+  const specHash = sha256Text(text)
+  const exclFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0)
+
+  for (let suffix = 1; suffix <= 9999; suffix += 1) {
+    const relPath = suffix === 1
+      ? join('docs', 'specs', `${dateStr}-${baseSlug}.md`)
+      : join('docs', 'specs', `${dateStr}-${baseSlug}-${suffix}.md`)
+    if (pathExistsOrSymlink(join(repo, relPath))) {
+      continue
+    }
+    const absPath = assertConfinedNoSymlinkPath(repo, relPath, { allowMissingLeaf: true })
+    let fd = null
+    try {
+      fd = openSync(absPath, exclFlags, 0o644)
+      writeSync(fd, payload, 0, payload.length)
+      const created = fstatSync(fd)
+      const createdDev = created.dev
+      const createdIno = created.ino
+      return {
+        specPath: relPath,
+        absPath,
+        specHash,
+        dev: createdDev,
+        ino: createdIno,
+        rollback: () => {
+          try {
+            const st = lstatSync(absPath)
+            if (!st.isSymbolicLink() && st.isFile() && st.dev === createdDev && st.ino === createdIno) {
+              unlinkSync(absPath)
+            }
+          } catch {}
+        },
+      }
+    } catch (err) {
+      if (err?.code === 'EEXIST' || err?.code === 'ELOOP') {
+        continue
+      }
+      throw err
+    } finally {
+      if (fd !== null) try { closeSync(fd) } catch {}
+    }
   }
+  throw new Error(`unable to reserve unique spec file for slug ${baseSlug}`)
 }
 
 export function parseTaskRunArgs(argv) {
@@ -326,74 +372,6 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
     if (!ledgerBefore.ok || ledgerBefore.absent) {
       return { ok: false, exitCode: 1, code: 'unknown_token', reason: ledgerBefore.reason || `token ${opts.answer} not found` }
     }
-    const pendingGate = ledgerBefore.state?.pendingGate
-    const pendingNode = pendingGate?.node_id
-    const pendingArtifact = pendingGate?.artifact
-    const pendingArtifactHash = pendingGate?.artifact_hash
-
-    let plannedSpec = null
-    let plannedRoot = repo
-    if (pendingNode === 'grill_gate_spec' && opts.outcome === 'approved') {
-      if (!opts.specOnly) {
-        const wfRead = readAgentWorkflow(repo)
-        const wfId = ledgerBefore.state?.workflow_id || opts.workflow
-        const worktreePolicy = wfRead?.ok ? wfRead.value?.workflows?.[wfId]?.worktree_policy : null
-        const worktreeDir = join(repo, '.tmux-teams', 'worktrees', opts.answer)
-        if (pathExistsOrSymlink(worktreeDir) || worktreePolicy === 'token_isolated') {
-          const wtCheck = verifyTokenWorktree(repo, opts.answer)
-          if (!wtCheck.ok) {
-            return {
-              ok: false,
-              exitCode: 1,
-              code: 'unsafe_worktree_path',
-              reason: wtCheck.reason,
-            }
-          }
-          plannedRoot = wtCheck.workdir
-        }
-      }
-      let draftContent
-      if (pendingArtifact) {
-        if (!pathExistsOrSymlink(pendingArtifact)) {
-          return { ok: false, exitCode: 1, code: 'artifact_hash_mismatch', reason: `pending gate artifact is missing: ${pendingArtifact}` }
-        }
-        try {
-          assertConfinedNoSymlinkPath(repo, pendingArtifact, { allowMissingLeaf: false })
-        } catch (err) {
-          return { ok: false, exitCode: 1, code: 'unsafe_spec_path', reason: err.message }
-        }
-        draftContent = readFileSync(pendingArtifact, 'utf8')
-        if (pendingArtifactHash && sha256Text(draftContent) !== pendingArtifactHash) {
-          return { ok: false, exitCode: 1, code: 'artifact_hash_mismatch', reason: `pending gate artifact modified before human answer: ${pendingArtifact}` }
-        }
-      } else {
-        draftContent = `# Approved Spec (${opts.answer})\n\n${opts.text || 'Approved via grill gate.'}\n`
-      }
-      try {
-        plannedSpec = planApprovedSpec(plannedRoot, {
-          slugSeed: opts.prompt || ledgerBefore?.state?.prompt || opts.answer,
-          content: draftContent,
-        })
-      } catch (err) {
-        return { ok: false, exitCode: 1, code: 'unsafe_spec_path', reason: err.message }
-      }
-    }
-
-    let persistedSpec = null
-    if (plannedSpec) {
-      try {
-        assertConfinedNoSymlinkPath(plannedRoot, plannedSpec.absPath, { allowMissingLeaf: true })
-        mkdirSync(dirname(plannedSpec.absPath), { recursive: true })
-        writeFileSync(plannedSpec.absPath, plannedSpec.text, 'utf8')
-      } catch (err) {
-        return { ok: false, exitCode: 1, code: 'unsafe_spec_path', reason: err.message }
-      }
-      persistedSpec = {
-        specPath: plannedSpec.specPath,
-        absPath: plannedSpec.absPath,
-        specHash: plannedSpec.specHash,
-      }
-    }
 
     const ans = answerAgentGate(repo, {
       tokenId: opts.answer,
@@ -401,16 +379,59 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       questionHash: opts.questionHash,
       outcome: opts.outcome,
       answer: opts.text,
-      specPath: plannedSpec?.specPath ?? null,
-      specHash: plannedSpec?.specHash ?? null,
       actor: opts.actor,
+      prepareSpec: opts.outcome === 'approved'
+        ? ({ state, gate }) => {
+          if (gate.node_id !== 'grill_gate_spec') {
+            return { ok: true, specPath: null, specHash: null }
+          }
+          let plannedRoot = repo
+          if (!opts.specOnly) {
+            const wfRead = readAgentWorkflow(repo)
+            const wfId = state.workflow_id || opts.workflow
+            const worktreePolicy = wfRead?.ok ? wfRead.value?.workflows?.[wfId]?.worktree_policy : null
+            const worktreeDir = join(repo, '.tmux-teams', 'worktrees', opts.answer)
+            if (pathExistsOrSymlink(worktreeDir) || worktreePolicy === 'token_isolated') {
+              const wtCheck = verifyTokenWorktree(repo, opts.answer)
+              if (!wtCheck.ok) {
+                return { ok: false, code: 'unsafe_worktree_path', detail: wtCheck.reason }
+              }
+              plannedRoot = wtCheck.workdir
+            }
+          }
+          let draftContent
+          if (gate.artifact) {
+            if (!pathExistsOrSymlink(gate.artifact)) {
+              return { ok: false, code: 'artifact_hash_mismatch', detail: `pending gate artifact is missing: ${gate.artifact}` }
+            }
+            try {
+              assertConfinedNoSymlinkPath(repo, gate.artifact, { allowMissingLeaf: false })
+            } catch (err) {
+              return { ok: false, code: 'unsafe_spec_path', detail: err.message }
+            }
+            draftContent = readFileSync(gate.artifact, 'utf8')
+            if (gate.artifact_hash && sha256Text(draftContent) !== gate.artifact_hash) {
+              return { ok: false, code: 'artifact_hash_mismatch', detail: `pending gate artifact modified before human answer: ${gate.artifact}` }
+            }
+          } else {
+            draftContent = `# Approved Spec (${opts.answer})\n\n${opts.text || 'Approved via grill gate.'}\n`
+          }
+          try {
+            const saved = persistApprovedSpec(plannedRoot, {
+              slugSeed: opts.prompt || state.prompt || opts.answer,
+              content: draftContent,
+            })
+            return { ok: true, ...saved }
+          } catch (err) {
+            return { ok: false, code: 'unsafe_spec_path', detail: err.message }
+          }
+        }
+        : null,
     })
     if (!ans.ok) {
-      if (persistedSpec) {
-        try { unlinkSync(persistedSpec.absPath) } catch {}
-      }
-      return { ok: false, exitCode: 1, ...ans, reason: ans.detail }
+      return { ok: false, exitCode: 1, ...ans, reason: ans.detail || ans.reason }
     }
+    const persistedSpec = ans.spec_path ? { specPath: ans.spec_path, specHash: ans.spec_hash } : null
 
     if (opts.specOnly) {
       return {

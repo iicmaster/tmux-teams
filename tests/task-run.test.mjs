@@ -9,7 +9,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { AGENT_WORKFLOW_FILE, buildDefaultAgentWorkflow } from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-workflow.mjs'
-import { executeTaskRun, parseTaskRunArgs } from '../plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs'
+import { readAgentRunLedger } from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-loop-runner.mjs'
+import { executeTaskRun, parseTaskRunArgs, persistApprovedSpec } from '../plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs'
 
 const TASK_RUN_CLI = fileURLToPath(
   new URL('../plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs', import.meta.url),
@@ -324,6 +325,23 @@ test('--add queues structured spec into docs/specs/ and positional {path-of-spec
       assert.equal(wtAns.ok, false)
       assert.equal(wtAns.code, 'unsafe_worktree_path')
       assert.equal(existsSync(join(outsideWt, 'docs', 'specs')), false)
+      const ledgerAfterRefusal = readAgentRunLedger(repo, 'tok_atomic')
+      assert.equal(ledgerAfterRefusal.ok, true)
+      assert.equal(ledgerAfterRefusal.state.status, 'waiting_human')
+      assert.equal(ledgerAfterRefusal.state.pendingGate?.question_hash, pFail.question_hash)
+
+      // Exclusive O_EXCL creation + inode ownership rollback
+      const saved1 = persistApprovedSpec(repo, { slugSeed: 'Excl Race', content: '# First\n' })
+      const saved2 = persistApprovedSpec(repo, { slugSeed: 'Excl Race', content: '# Second\n' })
+      assert.notEqual(saved1.specPath, saved2.specPath)
+      assert.equal(readFileSync(saved1.absPath, 'utf8'), '# First\n')
+      assert.equal(readFileSync(saved2.absPath, 'utf8'), '# Second\n')
+      saved1.rollback()
+      assert.equal(existsSync(saved1.absPath), false)
+      rmSync(saved2.absPath, { force: true })
+      writeFileSync(saved2.absPath, '# Replacement owned by winner\n', 'utf8')
+      saved2.rollback()
+      assert.equal(existsSync(saved2.absPath), true, 'ownership rollback must never unlink another writer inode')
     } finally {
       rmSync(outsideDir, { recursive: true, force: true })
     }

@@ -1104,6 +1104,7 @@ export function answerAgentGate(repo, {
   specPath = null,
   specHash = null,
   actor = 'human:operator',
+  prepareSpec = null,
 } = {}) {
   assertSafeTokenId(tokenId)
   if (typeof actor !== 'string' || !actor.startsWith('human:') || actor.length <= 6) {
@@ -1193,26 +1194,42 @@ export function answerAgentGate(repo, {
 
     const nextRevisits = edge.max_revisits !== undefined ? prevRevisits + 1 : null
     const answerHash = sha256Text(String(answer ?? ''))
-    appendAgentRunEvent(repo, tokenId, {
-      run_id: runId,
-      workflow_id: state.workflow_id,
-      hop_index: gate.hop_index,
-      node_id: gate.node_id,
-      node_type: node.type,
-      event: 'human_answered',
-      verdict: outcome,
-      verdict_source: 'human_answer',
-      edge_from: edge.from,
-      edge_to: edge.to,
-      edge_when: edge.when,
-      revisit_count: nextRevisits,
-      question_hash: gate.question_hash,
-      answer_hash: answerHash,
-      spec_path: specPath ?? undefined,
-      spec_hash: specHash ?? undefined,
-      actor,
-      summary: String(answer ?? '').slice(0, 400),
-    })
+
+    let preparedSpec = null
+    if (typeof prepareSpec === 'function') {
+      preparedSpec = prepareSpec({ state, gate })
+      if (!preparedSpec?.ok) {
+        return preparedSpec
+      }
+    }
+    const effectiveSpecPath = preparedSpec?.specPath ?? specPath
+    const effectiveSpecHash = preparedSpec?.specHash ?? specHash
+
+    try {
+      appendAgentRunEvent(repo, tokenId, {
+        run_id: runId,
+        workflow_id: state.workflow_id,
+        hop_index: gate.hop_index,
+        node_id: gate.node_id,
+        node_type: node.type,
+        event: 'human_answered',
+        verdict: outcome,
+        verdict_source: 'human_answer',
+        edge_from: edge.from,
+        edge_to: edge.to,
+        edge_when: edge.when,
+        revisit_count: nextRevisits,
+        question_hash: gate.question_hash,
+        answer_hash: answerHash,
+        spec_path: effectiveSpecPath ?? undefined,
+        spec_hash: effectiveSpecHash ?? undefined,
+        actor,
+        summary: String(answer ?? '').slice(0, 400),
+      })
+    } catch (err) {
+      preparedSpec?.rollback?.()
+      throw err
+    }
     return {
       ok: true,
       token_id: tokenId,
@@ -1220,6 +1237,7 @@ export function answerAgentGate(repo, {
       outcome,
       next_node: edge.to,
       answer_hash: answerHash,
+      ...(effectiveSpecPath ? { spec_path: effectiveSpecPath, spec_hash: effectiveSpecHash } : {}),
     }
   } finally {
     releaseTokenLease(repo, tokenId, runId)
