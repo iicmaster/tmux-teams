@@ -311,6 +311,19 @@ test('--add queues structured spec into docs/specs/ and positional {path-of-spec
       )
       assert.equal(badAns.ok, false)
       assert.equal(existsSync(join(repo, 'docs', 'specs', `${today}-rollback-atomicity-test.md`)), false)
+
+      // Symlinked token worktree must be rejected BEFORE writing approved spec or answering gate
+      const wtDir = join(repo, '.tmux-teams', 'worktrees', 'tok_atomic')
+      rmSync(wtDir, { recursive: true, force: true })
+      const outsideWt = join(outsideDir, 'escaped-worktree')
+      mkdirSync(outsideWt, { recursive: true })
+      symlinkSync(outsideWt, wtDir)
+      const wtAns = await executeTaskRun(
+        parseTaskRunArgs(['--project-root', repo, '--answer', 'tok_atomic', '--hop', String(pFail.hop_index), '--question-hash', pFail.question_hash, '--outcome', 'approved', '--text', 'ok']),
+      )
+      assert.equal(wtAns.ok, false)
+      assert.equal(wtAns.code, 'unsafe_worktree_path')
+      assert.equal(existsSync(join(outsideWt, 'docs', 'specs')), false)
     } finally {
       rmSync(outsideDir, { recursive: true, force: true })
     }

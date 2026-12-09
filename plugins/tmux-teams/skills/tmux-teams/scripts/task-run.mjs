@@ -8,11 +8,12 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync,
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { resolveProjectWorkflowMode } from './agent-workflow.mjs'
+import { readAgentWorkflow, resolveProjectWorkflowMode } from './agent-workflow.mjs'
 import {
   answerAgentGate,
   readAgentRunLedger,
   runAgentWorkflow,
+  verifyTokenWorktree,
 } from './agent-loop-runner.mjs'
 import { AGENT_ID_RE } from './workflow-graph.mjs'
 
@@ -333,12 +334,33 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
     let plannedSpec = null
     let plannedRoot = repo
     if (pendingNode === 'grill_gate_spec' && opts.outcome === 'approved') {
-      const worktreeDir = join(repo, '.tmux-teams', 'worktrees', opts.answer)
-      plannedRoot = (!opts.specOnly && existsSync(worktreeDir)) ? worktreeDir : repo
+      if (!opts.specOnly) {
+        const wfRead = readAgentWorkflow(repo)
+        const wfId = ledgerBefore.state?.workflow_id || opts.workflow
+        const worktreePolicy = wfRead?.ok ? wfRead.value?.workflows?.[wfId]?.worktree_policy : null
+        const worktreeDir = join(repo, '.tmux-teams', 'worktrees', opts.answer)
+        if (pathExistsOrSymlink(worktreeDir) || worktreePolicy === 'token_isolated') {
+          const wtCheck = verifyTokenWorktree(repo, opts.answer)
+          if (!wtCheck.ok) {
+            return {
+              ok: false,
+              exitCode: 1,
+              code: 'unsafe_worktree_path',
+              reason: wtCheck.reason,
+            }
+          }
+          plannedRoot = wtCheck.workdir
+        }
+      }
       let draftContent
       if (pendingArtifact) {
-        if (!existsSync(pendingArtifact)) {
+        if (!pathExistsOrSymlink(pendingArtifact)) {
           return { ok: false, exitCode: 1, code: 'artifact_hash_mismatch', reason: `pending gate artifact is missing: ${pendingArtifact}` }
+        }
+        try {
+          assertConfinedNoSymlinkPath(repo, pendingArtifact, { allowMissingLeaf: false })
+        } catch (err) {
+          return { ok: false, exitCode: 1, code: 'unsafe_spec_path', reason: err.message }
         }
         draftContent = readFileSync(pendingArtifact, 'utf8')
         if (pendingArtifactHash && sha256Text(draftContent) !== pendingArtifactHash) {

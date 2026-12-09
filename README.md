@@ -42,7 +42,7 @@ Send this repository link to your AI coding agent (`Claude Code`, `ZCode`, `Code
    node <plugin-root>/skills/tmux-teams/scripts/dashboard.mjs stop <repo>
    ```
 
-   If `bootstrap` reports `needsConfig: true`, run `tmux-teams:lane-setup` (or pass `--review-gate-mode opencode-free`).
+   If `bootstrap` reports `needsConfig: true`, either configure review lanes (`tmux-teams:lane-setup` or `--review-gate-mode opencode-free`) or configure project verification (`--verify-command "..."` or `verify.command` in `.tmux-teams/workflow.json`), as noted in the `bootstrap` output.
 
 3. **Queue or run tasks (`task-add` / `task-run`):** Accepts either `{path-of-specs-file}` or `{prompt}` (1 command to start; pauses at human `grill_gate` checkpoints and prints the exact `--answer ... --resume` command):
 
