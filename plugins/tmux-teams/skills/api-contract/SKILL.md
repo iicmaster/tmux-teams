@@ -77,7 +77,7 @@ approval:
 1. receipt `acp-session-receipt.v1` ของ `acp-companion.mjs` (คัดลอกทั้งไฟล์ทุก byte แล้ว commit)
 2. outbox ของ advisor ที่มีบรรทัด `REVIEWED_HEAD: <sha 40 หลัก>`, `VERDICT: APPROVE|ACCEPT`, `PAYLOAD_DIGEST: <payload_digest จาก scripts/payload.mjs>` อย่างละหนึ่งบรรทัด และบรรทัดสุดท้าย `TEAM_DONE <task_id ของ receipt>` — brief ของ advisor ต้องสั่งให้เขียน `PAYLOAD_DIGEST` นี้
 
-ตัวอย่าง **Advisor Certification Brief** ที่ใช้สั่ง advisor lane ให้สร้าง outbox ที่ผ่าน verifier (รัน `scripts/payload.mjs` เพื่อคำนวณ `PAYLOAD_DIGEST` และหาค่า `REVIEWED_HEAD` ก่อนส่ง brief):
+ตัวอย่าง **Advisor Certification Brief** ที่ใช้สั่ง advisor lane ให้สร้าง outbox ที่ผ่าน verifier (รัน `scripts/payload.mjs` เพื่อคำนวณ `PAYLOAD_DIGEST` และหาค่า `REVIEWED_HEAD` ก่อนส่ง brief; หาก advisor พบปัญหาที่ต้องแก้ก่อน ให้เขียน `VERDICT: REQUEST_CHANGES` แทน `APPROVE` โดยห้ามใส่คอมเมนต์ต่อท้ายบรรทัด):
 
 ```text
 You are READ-ONLY. Review this API contract against the supplied evidence and source files.
@@ -90,7 +90,7 @@ Context:
 
 Required outbox tail (exact format, one per line):
 REVIEWED_HEAD: <40-char lowercase commit SHA>
-VERDICT: APPROVE   # or REQUEST_CHANGES if blocking issues remain
+VERDICT: APPROVE
 PAYLOAD_DIGEST: sha256:<digest from scripts/payload.mjs>
 TEAM_DONE <task_id>
 ```

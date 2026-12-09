@@ -1858,14 +1858,35 @@ test('validate advisor-receipt r3: reviewed_commit ไม่มีอยู่�
   assert.match(invalidDetails(rep), /reviewed_commit e{40} ไม่มีอยู่จริงใน repo/);
 });
 
-test('validate advisor-receipt r4: เปลี่ยน filemode (chmod +x) โดย bytes เหมือน HEAD → INVALID_APPROVAL', async () => {
+test('validate advisor-receipt r4: เปลี่ยน filemode (unstaged หรือ staged chmod +x) โดย bytes เหมือน HEAD → INVALID_APPROVAL', async () => {
+  const { repo, head } = advisorGitRepo();
+  gitIn(repo, 'config', 'core.filemode', 'true');
+  writeAdvisorEvidence(repo, ADVISOR_POLICY_YML, head);
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'evidence');
+  const receiptPath = path.join(repo, 'docs/api/reviews/get-root.receipt.json');
+  fs.chmodSync(receiptPath, 0o755);
+  const unstaged = await validate(repo, { deps: await makeDeps(repo), gitOps: defaultGitOps(repo) });
+  assert.equal(unstaged.valid, false);
+  assert.match(invalidDetails(unstaged), /ไม่สะอาดเมื่อเทียบกับ HEAD/);
+  gitIn(repo, 'add', 'docs/api/reviews/get-root.receipt.json');
+  const staged = await validate(repo, { deps: await makeDeps(repo), gitOps: defaultGitOps(repo) });
+  assert.equal(staged.valid, false);
+  assert.match(invalidDetails(staged), /ไม่สะอาดเมื่อเทียบกับ HEAD/);
+});
+
+test('validate advisor-receipt r4: custom gitOps ไม่มี isFileCleanAtHead → APPROVAL_UNVERIFIED (ไม่ CERTIFIED แม้ไฟล์ตรง HEAD)', async () => {
   const { repo, head } = advisorGitRepo();
   gitIn(repo, 'config', 'core.filemode', 'true');
   writeAdvisorEvidence(repo, ADVISOR_POLICY_YML, head);
   gitIn(repo, 'add', '-A');
   gitIn(repo, 'commit', '-q', '-m', 'evidence');
   fs.chmodSync(path.join(repo, 'docs/api/reviews/get-root.receipt.json'), 0o755);
-  const rep = await validate(repo, { deps: await makeDeps(repo), gitOps: defaultGitOps(repo) });
-  assert.equal(rep.valid, false);
-  assert.match(invalidDetails(rep), /ไม่สะอาดเมื่อเทียบกับ HEAD/);
+  const partialGitOps = { ...defaultGitOps(repo) };
+  delete partialGitOps.isFileCleanAtHead;
+  const rep = await validate(repo, { deps: await makeDeps(repo), gitOps: partialGitOps });
+  assert.equal(rep.endpoints[0].meaning.status, 'UNVERIFIED');
+  const epApproval = Object.values(rep.approval.byEndpoint)[0];
+  assert.equal(epApproval.meaning.state, 'approval_unverified');
+  assert.match(epApproval.meaning.reason, /ไม่มี git สำหรับตรวจหลักฐาน advisor-receipt/);
 });

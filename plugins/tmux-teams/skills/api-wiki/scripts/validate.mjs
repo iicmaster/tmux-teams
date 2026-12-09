@@ -750,7 +750,9 @@ export async function runValidation(options = {}) {
     if (approvalSource === 'advisor-receipt') {
       // หลักฐานต้อง commit ที่ HEAD และ working tree ต้องไม่ต่าง — ไม่อ่านที่ reviewed_commit
       // เพราะ outbox ถูกเขียนหลัง commit ที่รีวิว · gitOps ไม่รองรับ = ตรวจไม่ได้ (UNVERIFIED)
-      const canGit = typeof gitOps.readFileBytesAtCommit === 'function' && typeof gitOps.commitExists === 'function';
+      const canGit = typeof gitOps.readFileBytesAtCommit === 'function'
+        && typeof gitOps.commitExists === 'function'
+        && typeof gitOps.isFileCleanAtHead === 'function';
       return deps.verifyAdvisorApproval({
         ...args,
         policy: advisorPolicy,
@@ -759,7 +761,7 @@ export async function runValidation(options = {}) {
           const committed = gitOps.readFileBytesAtCommit(rel, 'HEAD');
           if (committed == null) throw new Error(`${rel} ไม่ได้ commit ที่ HEAD`);
           if (!Buffer.from(committed).equals(worktree)) throw new Error(`${rel} ใน working tree ต่างจากที่ commit ที่ HEAD`);
-          if (typeof gitOps.isFileCleanAtHead === 'function' && !gitOps.isFileCleanAtHead(rel)) {
+          if (!gitOps.isFileCleanAtHead(rel)) {
             throw new Error(`${rel} ไม่สะอาดเมื่อเทียบกับ HEAD (staged หรือเปลี่ยน filemode)`);
           }
           return Buffer.from(committed);
