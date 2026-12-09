@@ -30,7 +30,13 @@ const providerSecrets = {
   deepseek: [],
   zai: ['ZAI_API_KEY'],
   claude: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
+  claudeFable: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
+  claudeSonnet: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
   codex: ['OPENAI_API_KEY'],
+  codexAstra: ['OPENAI_API_KEY'],
+  codexSol: ['OPENAI_API_KEY'],
+  agyCarbon: ['AGY_API_KEY', 'ANTIGRAVITY_API_KEY', 'GOOGLE_API_KEY'],
+  agyHydrogen: ['AGY_API_KEY', 'ANTIGRAVITY_API_KEY', 'GOOGLE_API_KEY'],
   ninerouter: [],
   // opencode free seats authenticate via `opencode auth login`, not forwarded env.
   // Master 2026-11-18: the ladder is ten seats deep (every one needs an entry,
@@ -135,6 +141,20 @@ export const REVIEW_PROFILES = freeze({
     reviewMode: 'plan', command: ['bunx', 'antigravity-acp@1.2.0'],
     adapterPackage: 'antigravity-acp@1.2.0',
     config: { model: AGY_DEFAULT_MODEL, mode: 'plan' },
+  },
+  agyCarbon: {
+    id: 'agyCarbon', provider: 'google-antigravity', family: 'gemini', model: 'gemini-4-carbon-high',
+    displayModel: 'agy/gemini-4-carbon-high',
+    reviewMode: 'plan', command: ['bunx', 'antigravity-acp@1.2.0'],
+    adapterPackage: 'antigravity-acp@1.2.0',
+    config: { model: 'gemini-4-carbon-high', mode: 'plan' },
+  },
+  agyHydrogen: {
+    id: 'agyHydrogen', provider: 'google-antigravity', family: 'gemini', model: 'gemini-4-hydrogen-xhigh',
+    displayModel: 'agy/gemini-4-hydrogen-xhigh',
+    reviewMode: 'plan', command: ['bunx', 'antigravity-acp@1.2.0'],
+    adapterPackage: 'antigravity-acp@1.2.0',
+    config: { model: 'gemini-4-hydrogen-xhigh', mode: 'plan' },
   },
   kimi: {
     id: 'kimi', provider: 'kimi', family: 'kimi', model: 'opus',
@@ -316,6 +336,24 @@ export const REVIEW_PROFILES = freeze({
     sessionSettings: { availableModels: ['claude-opus-5-5'] },
     config: { model: 'claude-opus-5-5', mode: 'plan' },
   },
+  claudeFable: {
+    id: 'claudeFable', provider: 'anthropic', family: 'claude', model: 'claude-fable-5-2',
+    displayModel: 'claude/fable-5.2',
+    reviewMode: 'plan',
+    command: ['npx', '-y', '@agentclientprotocol/claude-agent-acp@0.61.0'],
+    adapterPackage: '@agentclientprotocol/claude-agent-acp@0.61.0',
+    sessionSettings: { availableModels: ['claude-fable-5-2'] },
+    config: { model: 'claude-fable-5-2', mode: 'plan' },
+  },
+  claudeSonnet: {
+    id: 'claudeSonnet', provider: 'anthropic', family: 'claude', model: 'claude-sonnet-5-5',
+    displayModel: 'claude/sonnet-5.5',
+    reviewMode: 'plan',
+    command: ['npx', '-y', '@agentclientprotocol/claude-agent-acp@0.61.0'],
+    adapterPackage: '@agentclientprotocol/claude-agent-acp@0.61.0',
+    sessionSettings: { availableModels: ['claude-sonnet-5-5'] },
+    config: { model: 'claude-sonnet-5-5', mode: 'plan' },
+  },
   ninerouter: {
     // 2026-08-24, Master-approved: hosts whose ONLY reviewer route is the
     // operator's own local 9Router gateway (claude-9r wrapper -> loopback
@@ -354,6 +392,32 @@ export const REVIEW_PROFILES = freeze({
     config: {
       model: 'gpt-6-luna',
       reasoning_effort: 'max',
+      mode: 'read-only',
+      collaboration_mode: 'plan',
+    },
+  },
+  codexAstra: {
+    id: 'codexAstra', provider: 'openai', family: 'openai', model: 'gpt-6.2-astra',
+    displayModel: 'openai/gpt-6.2-astra',
+    reviewMode: 'plan',
+    command: ['npx', '-y', '@agentclientprotocol/codex-acp@2.7.0'],
+    adapterPackage: '@agentclientprotocol/codex-acp@2.7.0',
+    config: {
+      model: 'gpt-6.2-astra',
+      reasoning_effort: 'ultra',
+      mode: 'read-only',
+      collaboration_mode: 'plan',
+    },
+  },
+  codexSol: {
+    id: 'codexSol', provider: 'openai', family: 'openai', model: 'gpt-6.2-sol',
+    displayModel: 'openai/gpt-6.2-sol',
+    reviewMode: 'plan',
+    command: ['npx', '-y', '@agentclientprotocol/codex-acp@2.7.0'],
+    adapterPackage: '@agentclientprotocol/codex-acp@2.7.0',
+    config: {
+      model: 'gpt-6.2-sol',
+      reasoning_effort: 'ultra',
       mode: 'read-only',
       collaboration_mode: 'plan',
     },
@@ -735,17 +799,21 @@ function routesApart(routings, i, j) {
 // model string) that this function exists to stop. Other lanes are compared
 // exactly as before; the acknowledged value is re-checked before synthesis,
 // so a lane that actually answered from another model still blocks there.
-function identityDiscriminator(profile) {
-  return profile?.provider === 'opencode' ? `::model:${profile.model}` : ''
+function identityDiscriminator(profile, { allowModelDistinctSameProvider = false } = {}) {
+  if (profile?.provider === 'opencode') return `::model:${profile.model}`
+  if (allowModelDistinctSameProvider && typeof profile?.adapterPackage === 'string' && profile.adapterPackage && typeof profile?.model === 'string' && profile.model) {
+    return `::model:${profile.model}`
+  }
+  return ''
 }
 
-export function provenFamilyCollision(profiles) {
+export function provenFamilyCollision(profiles, options = {}) {
   const list = profiles ?? []
   if (list.some(profile => laneIdentity(profile).unreadable === true)) return true
 
   const keys = list.map(profile => {
     const key = provenFamilyKey(profile)
-    return key === null ? null : `${key}${identityDiscriminator(profile)}`
+    return key === null ? null : `${key}${identityDiscriminator(profile, options)}`
   })
   if (keys.filter(key => key === null).length >= 2) return true
   const knownKeys = keys.filter(key => key !== null)
@@ -757,7 +825,7 @@ export function provenFamilyCollision(profiles) {
   // regardless of what the key check above already found.
   const signatures = list.map(profile => {
     const signature = provenLaunchSignature(profile)
-    return signature === null ? null : `${signature}${identityDiscriminator(profile)}`
+    return signature === null ? null : `${signature}${identityDiscriminator(profile, options)}`
   })
   const routings = list.map(routingDeclaration)
   if (signatures.filter(signature => signature === null).length >= 2) return true

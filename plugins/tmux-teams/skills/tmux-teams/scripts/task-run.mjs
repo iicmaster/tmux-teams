@@ -90,6 +90,8 @@ export function parseTaskRunArgs(argv) {
     workflow: 'party-auto',
     specOnly: false,
     mode: undefined,
+    reviewGateMode: null,
+    reviewTier: null,
     autoMerge: false,
     token: null,
     resume: null,
@@ -122,6 +124,7 @@ export function parseTaskRunArgs(argv) {
       flag === '--project-root' || flag === '--prompt' || flag === '--spec'
       || flag === '--title' || flag === '--body'
       || flag === '--workflow' || flag === '--mode' || flag === '--token'
+      || flag === '--review-gate-mode' || flag === '--review-tier'
       || flag === '--answer' || flag === '--hop'
       || flag === '--question-hash' || flag === '--outcome' || flag === '--text'
       || flag === '--actor'
@@ -135,6 +138,8 @@ export function parseTaskRunArgs(argv) {
       else if (flag === '--body') opts.body = value
       else if (flag === '--workflow') opts.workflow = value
       else if (flag === '--mode') opts.mode = value
+      else if (flag === '--review-gate-mode') opts.reviewGateMode = value
+      else if (flag === '--review-tier') opts.reviewTier = value
       else if (flag === '--token') opts.token = value
       else if (flag === '--resume') opts.resume = value
       else if (flag === '--answer') opts.answer = value
@@ -352,6 +357,8 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       tokenId: opts.resume,
       workflowId: ledger.state.workflow_id ?? opts.workflow,
       autoMerge: opts.autoMerge,
+      reviewGateMode: opts.reviewGateMode,
+      reviewTier: opts.reviewTier,
       executors,
     })
     return attachNextCommand(repo, { ok: res.ok, exitCode: res.ok ? 0 : 1, ...res })
@@ -385,6 +392,8 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
     specHash,
     prompt: effectivePrompt ?? '',
     autoMerge: opts.autoMerge,
+    reviewGateMode: opts.reviewGateMode,
+    reviewTier: opts.reviewTier,
     executors,
   })
   return attachNextCommand(repo, { ok: res.ok, exitCode: res.ok ? 0 : 1, ...res })
@@ -402,10 +411,10 @@ function attachNextCommand(repo, result) {
 }
 
 const USAGE = [
-  'usage: node task-run.mjs --project-root <repo> (<spec-path> | <prompt> | --prompt <text> | --spec <path>) [--workflow party-auto] [--spec-only] [--mode agent|team] [--auto-merge] [--json]',
+  'usage: node task-run.mjs --project-root <repo> (<spec-path> | <prompt> | --prompt <text> | --spec <path>) [--workflow party-auto] [--spec-only] [--mode agent|team] [--review-gate-mode tiered|strict|opencode-free] [--review-tier default|top|base] [--auto-merge] [--json]',
   '       node task-run.mjs --project-root <repo> --add <prompt> [--title <title>] [--body <text>] [--workflow party-auto] [--json]',
-  '       node task-run.mjs --project-root <repo> --resume <token_id> [--auto-merge] [--json]',
-  '       node task-run.mjs --project-root <repo> --answer <token_id> --hop <n> --question-hash <h> --outcome <o> --text <answer> [--actor human:operator] [--spec-only] [--resume <token_id>] [--json]',
+  '       node task-run.mjs --project-root <repo> --resume <token_id> [--review-gate-mode tiered|strict|opencode-free] [--review-tier default|top|base] [--auto-merge] [--json]',
+  '       node task-run.mjs --project-root <repo> --answer <token_id> --hop <n> --question-hash <h> --outcome <o> --text <answer> [--actor human:operator] [--spec-only] [--resume <token_id>] [--review-gate-mode tiered|strict|opencode-free] [--review-tier default|top|base] [--json]',
 ].join('\n')
 
 export async function runTaskCli(argv, { out = console.log, err = console.error, executors = {} } = {}) {

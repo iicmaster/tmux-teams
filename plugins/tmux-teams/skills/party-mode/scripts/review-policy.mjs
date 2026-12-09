@@ -42,7 +42,26 @@ const ROUTES = Object.freeze({
   deepseek: Object.freeze({ reviewers: Object.freeze(['agy', 'codex', 'claude']), reserve: 'opencodeInkling' }),
 })
 
-export const REVIEW_POLICY_MODES = Object.freeze(['strict', 'opencode-free'])
+export const REVIEW_POLICY_MODES = Object.freeze(['strict', 'tiered', 'opencode-free'])
+export const REVIEW_TIERS = Object.freeze(['top', 'default', 'base'])
+export const TIERED_REVIEW_MATRIX = Object.freeze({
+  top: Object.freeze({ codex: 'codexAstra', agy: 'agyCarbon', claude: 'claudeFable' }),
+  default: Object.freeze({ codex: 'codexSol', agy: 'agy', claude: 'claude' }),
+  base: Object.freeze({ codex: 'codex', agy: 'agyHydrogen', claude: 'claudeSonnet' }),
+})
+const TIERED_WALK_ORDER = Object.freeze({
+  default: Object.freeze(['default', 'base', 'top']),
+  top: Object.freeze(['top', 'default', 'base']),
+  base: Object.freeze(['base', 'default', 'top']),
+})
+const TIERED_PROVIDERS = Object.freeze(['codex', 'claude', 'agy'])
+const TIERED_PROVIDER_OF = Object.freeze(
+  Object.fromEntries(
+    Object.entries(TIERED_REVIEW_MATRIX).flatMap(([, row]) =>
+      Object.entries(row).map(([provider, profileId]) => [profileId, provider]),
+    ),
+  ),
+)
 // Verified present in @opencode/cli@2.3.2 on 2026-11-19 (`glm-5.3-flash-free` absent in v2.3.2).
 export const OPENCODE_FREE_DEFAULT_SEATS = Object.freeze(['opencode', 'opencodeInkling', 'opencodeMimo'])
 const OPENCODE_FREE_POOL = Object.freeze([
@@ -163,7 +182,7 @@ export function findingFingerprint(finding) {
 function withAgyFinal(ids) {
   return Object.freeze([...ids.filter(id => id !== 'agy'), 'agy'])
 }
-function validReviewerSet(primaryFamily, ids, { requireAgy = true, excludedSeats = [] } = {}) {
+function validReviewerSet(primaryFamily, ids, { requireAgy = true, excludedSeats = [], allowModelDistinctSameProvider = false } = {}) {
   if (!Array.isArray(ids) || ids.length !== 3 || new Set(ids).size !== 3) return false
   if (requireAgy && ids[2] !== 'agy') return false
   if (Array.isArray(excludedSeats) && excludedSeats.some(id => ids.includes(id))) return false
@@ -174,9 +193,10 @@ function validReviewerSet(primaryFamily, ids, { requireAgy = true, excludedSeats
   // family and adapter but are different models, each verified at the gate's
   // `model_identity` stage. `provenFamilyCollision` still guards the
   // independent launch-identity axis (scoped to opencode for the model
-  // discriminator). The PRIMARY's family is not excluded: a different model
-  // from a same-family seat is a distinct reviewer.
-  return new Set(models).size === 3 && !provenFamilyCollision(profiles)
+  // discriminator, or any pinned adapter+model in tiered mode). The PRIMARY's
+  // family is not excluded: a different model from a same-family seat is a
+  // distinct reviewer.
+  return new Set(models).size === 3 && !provenFamilyCollision(profiles, { allowModelDistinctSameProvider })
 }
 
 const OPENCODE_SEAT_ALIASES = Object.freeze({
@@ -253,6 +273,52 @@ export function createReviewPlan(primary, options = {}) {
     })
   }
   const primaryFamily = normalizePrimaryFamily(primary)
+  if (policyMode === 'tiered') {
+    const tier = options?.tier ?? 'default'
+    if (!REVIEW_TIERS.includes(tier)) {
+      return Object.freeze({
+        blocked: true,
+        reason: 'unsupported review tier',
+        primaryFamily,
+        policyMode,
+        reviewers: Object.freeze([]),
+        reserve: null,
+      })
+    }
+    if (primaryRawTokens(primary).length === 0) {
+      return Object.freeze({
+        blocked: true,
+        reason: 'missing primary identity',
+        primaryFamily,
+        policyMode,
+        reviewers: Object.freeze([]),
+        reserve: null,
+      })
+    }
+    const row = TIERED_REVIEW_MATRIX[tier]
+    const reviewers = Object.freeze([row.codex, row.claude, row.agy])
+    if (!validReviewerSet(primaryFamily, reviewers, { requireAgy: false, excludedSeats: [], allowModelDistinctSameProvider: true })) {
+      return Object.freeze({
+        blocked: true,
+        reason: 'unable to seat three distinct tiered reviewers',
+        primaryFamily,
+        policyMode,
+        reviewers: Object.freeze([]),
+        reserve: null,
+      })
+    }
+    return Object.freeze({
+      blocked: false,
+      primaryFamily,
+      policyMode: 'tiered',
+      tier,
+      requireAgy: false,
+      singleProviderQuorum: false,
+      excludedSeats: Object.freeze([]),
+      reviewers,
+      reserve: null,
+    })
+  }
   if (policyMode === 'opencode-free') {
     if (primaryRawTokens(primary).length === 0) {
       return Object.freeze({
@@ -314,6 +380,44 @@ export const validateReview = validateReviewOutput
 export function planFallback(plan, failedReviewer) {
   if (!plan || plan.blocked) return Object.freeze({ blocked: true, reason: 'review plan is blocked' })
   if (!plan.reviewers.includes(failedReviewer)) return Object.freeze({ blocked: true, reason: 'failed reviewer is not planned' })
+  if (plan.policyMode === 'tiered') {
+    const failedSeatsList = [...(plan.failedSeats ?? []), failedReviewer]
+    const failedSet = new Set(failedSeatsList)
+    const remaining = plan.reviewers.filter(id => id !== failedReviewer)
+    const seatedSet = new Set(remaining)
+    const seatedModels = new Set(remaining.map(id => REVIEW_PROFILES[id]?.model).filter(Boolean))
+    const excludedSet = new Set(plan.excludedSeats ?? [])
+    const tierOrder = TIERED_WALK_ORDER[plan.tier ?? 'default'] ?? TIERED_WALK_ORDER.default
+    const failedCol = TIERED_PROVIDER_OF[failedReviewer] ?? null
+    const candidates = []
+    if (failedCol) {
+      for (const t of tierOrder) candidates.push(TIERED_REVIEW_MATRIX[t][failedCol])
+    }
+    for (const col of TIERED_PROVIDERS) {
+      if (col === failedCol) continue
+      for (const t of tierOrder) candidates.push(TIERED_REVIEW_MATRIX[t][col])
+    }
+    candidates.push(...OPENCODE_FREE_POOL)
+    const replacementId = candidates.find(id =>
+      !failedSet.has(id)
+      && !seatedSet.has(id)
+      && !excludedSet.has(id)
+      && !seatedModels.has(REVIEW_PROFILES[id]?.model),
+    )
+    if (!replacementId) return Object.freeze({ blocked: true, reason: 'no available reserve' })
+    const reviewers = Object.freeze(plan.reviewers.map(id => id === failedReviewer ? replacementId : id))
+    if (!validReviewerSet(plan.primaryFamily, reviewers, { requireAgy: false, excludedSeats: plan.excludedSeats, allowModelDistinctSameProvider: true })) {
+      return Object.freeze({ blocked: true, reason: 'fallback would violate reviewer diversity' })
+    }
+    return Object.freeze({
+      ...plan,
+      reserve: replacementId,
+      reviewers,
+      usedReserve: true,
+      failedSeats: Object.freeze(failedSeatsList),
+      replaced: Object.freeze({ failed: failedReviewer, replacement: replacementId }),
+    })
+  }
   const requireAgy = plan.policyMode === 'opencode-free' ? Boolean(plan.requireAgy) : plan.requireAgy !== false
   if (requireAgy && failedReviewer === 'agy') return Object.freeze({ blocked: true, reason: 'AGY is mandatory and cannot be replaced' })
   // Master 2026-11-18: walk the ladder from the FAILED seat and take the first
@@ -375,8 +479,8 @@ export function planFallback(plan, failedReviewer) {
 
 function expectedReviewers(plan) {
   if (!plan || plan.blocked) return null
-  const requireAgy = plan.policyMode === 'opencode-free' ? Boolean(plan.requireAgy) : plan.requireAgy !== false
-  if (!validReviewerSet(plan.primaryFamily, plan.reviewers, { requireAgy, excludedSeats: plan.excludedSeats })) return null
+  const requireAgy = plan.policyMode === 'strict' ? plan.requireAgy !== false : Boolean(plan.requireAgy)
+  if (!validReviewerSet(plan.primaryFamily, plan.reviewers, { requireAgy, excludedSeats: plan.excludedSeats, allowModelDistinctSameProvider: plan.policyMode === 'tiered' })) return null
   return plan.reviewers
 }
 

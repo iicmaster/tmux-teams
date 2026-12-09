@@ -738,12 +738,17 @@ export function parseReviewGateReport(stdout, stderr, exitStatus, kind) {
   }
 }
 
-function defaultExecReviewGate({ repo, workdir, kind, packetPath }) {
+function defaultExecReviewGate({ repo, workdir, kind, packetPath, reviewGateMode = null, reviewTier = null }) {
   const realGate = realpathSync(REVIEW_GATE_SCRIPT)
   const targetRepo = resolve(workdir || repo)
+  const env = {
+    ...process.env,
+    REVIEW_GATE_MODE: reviewGateMode || process.env.REVIEW_GATE_MODE || 'tiered',
+    ...(reviewTier ? { REVIEW_GATE_TIER: reviewTier } : {}),
+  }
   const res = spawnSync(process.execPath, [realGate, packetPath, targetRepo], {
     cwd: repo,
-    env: process.env,
+    env,
     encoding: 'utf8',
   })
   return parseReviewGateReport(res.stdout ?? '', res.stderr ?? '', res.status ?? 1, kind)
@@ -907,6 +912,8 @@ export async function runAgentWorkflow(repo, {
   specHash = null,
   prompt = '',
   autoMerge = false,
+  reviewGateMode = null,
+  reviewTier = null,
   executors = {},
 } = {}) {
   assertSafeTokenId(tokenId)
@@ -1161,7 +1168,7 @@ export async function runAgentWorkflow(repo, {
           recent_artifacts: recentOutboxes,
           diff_excerpt: diffExcerpt,
         }, null, 2), 'utf8')
-        const revRes = await execReviewGate({ repo, workdir, kind: node.kind, packetPath, tokenId, hopIndex: state.hopIndex })
+        const revRes = await execReviewGate({ repo, workdir, kind: node.kind, packetPath, tokenId, hopIndex: state.hopIndex, reviewGateMode, reviewTier })
         outcome = revRes.outcome
         failureDigest = revRes.failure_digest ?? null
         const reportText = JSON.stringify(revRes.report ?? { outcome, findings: revRes.findings ?? [] }, null, 2)

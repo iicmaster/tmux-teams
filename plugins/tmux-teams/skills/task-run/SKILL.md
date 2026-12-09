@@ -45,6 +45,11 @@ node <plugin-root>/skills/tmux-teams/scripts/dashboard.mjs open <repo>
 
 ## Rules
 
-- Pass `REVIEW_GATE_MODE=opencode-free` only when the user explicitly opts into zero-cost single-provider OpenCode review on machines without strict `agy + claude + codex` lanes.
+- **Default 3-model review gate (`REVIEW_GATE_MODE=tiered`):** starts with `sol + neon + opus` (`codexSol`, `agy`, `claude` via `REVIEW_GATE_TIER=default`) and walks the paid 3×3 matrix before using OpenCode free models:
+  - **Top (`top`):** `astra` (`gpt-6.2-astra`) · `carbon` (`gemini-4-carbon-high`) · `fable` (`claude-fable-5-2`)
+  - **Default (`default`, best value):** `sol` (`gpt-6.2-sol`) · `neon` (`gemini-pro-orchestrator-neon`) · `opus` (`claude-opus-5-5`)
+  - **Base (`base`):** `luna` (`gpt-6-luna`) · `hydrogen` (`gemini-4-hydrogen-xhigh`) · `sonnet` (`claude-sonnet-5-5`)
+  - On lane failure, downgrades/substitutes within the same provider first (`default -> base -> top`), then mixes across remaining paid seats in the matrix to hold 3 distinct models, and only pulls from `opencode` free models (`deepseek -> inkling -> mimo -> ...`) when the paid matrix cannot supply 3 distinct seats.
+- Override via `--review-gate-mode <tiered|strict|opencode-free>` / `--review-tier <top|default|base>` (or `REVIEW_GATE_MODE` / `REVIEW_GATE_TIER` env).
 - Never bypass `grill_gate_spec` or `grill_gate_plan` without asking the user; read the generated artifact and relay any blocking questions or decisions clearly before running `--answer ... --resume`.
 - Never merge into a dirty main working tree (`--auto-merge` fails closed cleanly with `main_tree_dirty` to protect uncommitted work).

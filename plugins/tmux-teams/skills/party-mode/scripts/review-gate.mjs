@@ -28,7 +28,7 @@ import {
 export const REVIEW_GATE_EXIT = Object.freeze({ ok: 0, input: 2, transport: 3, review: 4, policy: 5 })
 const asList = profiles => Array.isArray(profiles) ? profiles : Object.values(profiles ?? {})
 const laneOf = p => String(p.lane ?? p.id ?? '').toLowerCase()
-const isAgy = p => /(^|[-_])agy($|[-_])|antigravity/.test(laneOf(p))
+const isAgy = p => p?.provider === 'google-antigravity' || /(^|[-_])agy($|[-_])|antigravity/.test(laneOf(p))
 // A lane's stage is the transport's own error code, clamped to a closed set so
 // an injected runner cannot write arbitrary bytes into an operator report.
 // `acknowledge` and `schema` are the two gate-local stages after transport.
@@ -171,7 +171,7 @@ const attemptRecord = attempt => Object.freeze({
   } : {}),
 })
 
-function choosePanel(profiles, packet, planner = planReviewPanel, policyMode = 'strict') {
+function choosePanel(profiles, packet, planner = planReviewPanel, policyMode = 'strict', tier = 'default') {
   if (Array.isArray(profiles)) {
     throw new ReviewTransportError('input', 'review profiles must be a policy-keyed object, not an arbitrary array')
   }
@@ -182,13 +182,15 @@ function choosePanel(profiles, packet, planner = planReviewPanel, policyMode = '
     primaryProfile: packet?.primaryProfile,
     primary_model: packet?.primary_model,
   }
-  const plan = policyMode === 'strict' ? planner(primaryInput) : planner(primaryInput, { policyMode })
+  const plan = policyMode === 'strict'
+    ? planner(primaryInput)
+    : planner(primaryInput, policyMode === 'tiered' ? { policyMode, tier } : { policyMode })
   if (plan?.blocked) throw new ReviewTransportError('policy', plan.reason ?? 'review panel is blocked')
   const primary = (plan?.reviewers ?? []).map(id => profiles[id]).filter(Boolean)
   if (primary.length !== 3 || new Set(primary.map(profile => profile.id)).size !== 3) {
     throw new ReviewTransportError('policy', 'policy did not resolve three distinct review profiles')
   }
-  const requireAgy = policyMode === 'opencode-free' ? Boolean(plan?.requireAgy) : true
+  const requireAgy = policyMode === 'strict' ? true : Boolean(plan?.requireAgy)
   if (requireAgy && primary.filter(profile => profile.id === 'agy').length !== 1) {
     throw new ReviewTransportError('policy', 'policy panel must contain exactly one mandatory AGY reviewer')
   }
@@ -203,7 +205,7 @@ function choosePanel(profiles, packet, planner = planReviewPanel, policyMode = '
   // the identical, unpinned adapter identity — see provenFamilyKey in
   // review-profiles.mjs. A planner that ignores this (the default one does
   // not; an injected one might) is caught here before any lane spawns.
-  if (provenFamilyCollision(primary)) {
+  if (provenFamilyCollision(primary, { allowModelDistinctSameProvider: policyMode === 'tiered' })) {
     throw new ReviewTransportError('policy', 'policy panel violates reviewer proven-identity diversity: two reviewer lanes resolve to the same unpinned adapter identity even though their declared families differ')
   }
   return { primary, all, plan }
@@ -454,16 +456,18 @@ export async function runReviewGate(packet, {
   planReviewPanel: planner = planReviewPanel,
   planFallback: fallbackPlanner = planFallback,
   policyMode: optionPolicyMode,
+  tier: optionTier,
   timeoutMs,
   targetRepository,
 } = {}) {
   const policyMode = optionPolicyMode ?? process.env.REVIEW_GATE_MODE ?? 'strict'
+  const tier = optionTier ?? process.env.REVIEW_GATE_TIER ?? 'default'
   if (!REVIEW_POLICY_MODES.includes(policyMode)) {
     throw new ReviewTransportError('policy', 'unsupported review policy mode')
   }
-  const { primary, all, plan } = choosePanel(profiles, packet, planner, policyMode)
+  const { primary, all, plan } = choosePanel(profiles, packet, planner, policyMode, tier)
   let activePlan = plan
-  const requireAgy = policyMode === 'opencode-free' ? Boolean(activePlan?.requireAgy) : true
+  const requireAgy = policyMode === 'strict' ? true : Boolean(activePlan?.requireAgy)
   const singleProviderQuorum = Boolean(activePlan?.singleProviderQuorum ?? (policyMode === 'opencode-free'))
   const expectedInputHash = prepareReviewPacket(packet).inputHash
   const deps = {
@@ -518,8 +522,9 @@ export async function runReviewGate(packet, {
   // Both multiple failed primaries and reserves that subsequently fail walk
   // sequentially through `planFallback` up to `LADDER_GUARD`.
   const pendingFailures = attempts.filter(a => !a.valid && (!requireAgy || !isAgy(a.profile)))
+  const ladderGuard = policyMode === 'tiered' ? 24 : LADDER_GUARD
   let steps = 0
-  while (pendingFailures.length > 0 && steps < LADDER_GUARD) {
+  while (pendingFailures.length > 0 && steps < ladderGuard) {
     const activeFailure = pendingFailures.shift()
     substitution.remaining = 0
     substitution.replaced = activeFailure.profile.id ?? activeFailure.profile.lane
@@ -604,7 +609,7 @@ export async function runReviewGate(packet, {
   if (reviews.some(item => item.launchUnreadable)) {
     throw fail('policy', 'a final review lane declared a launch that cannot be read')
   }
-  if (provenFamilyCollision(reviewAttempts.map(attempt => attempt.profile))) {
+  if (provenFamilyCollision(reviewAttempts.map(attempt => attempt.profile), { allowModelDistinctSameProvider: policyMode === 'tiered' })) {
     throw fail('policy', 'final review proven identities are not distinct')
   }
   if (new Set(reviews.map(item => item.provenance)).size !== 3) {
@@ -621,11 +626,14 @@ export async function runReviewGate(packet, {
     // for the CLI to print to stdout.
     throw fail('policy', `review synthesizer threw: ${error?.message ?? 'unknown error'}`)
   }
+  const finalSingleProviderQuorum = policyMode === 'tiered'
+    ? new Set(reviews.map(item => item.provider)).size === 1
+    : singleProviderQuorum
   const report = Object.freeze({
     ok: synthesis?.verdict === 'PASS',
     count: reviews.length,
     policyMode,
-    singleProviderQuorum,
+    singleProviderQuorum: finalSingleProviderQuorum,
     primaryFamily: activePlan?.primaryFamily ?? null,
     route: Object.freeze(reviews.map(item => item.profile)),
     inputHash: expectedInputHash,
@@ -687,6 +695,7 @@ export async function runReviewGateCli([packetPath, targetRepository] = [], {
       targetRepository,
       timeoutMs: laneTimeoutMs(),
       policyMode: process.env.REVIEW_GATE_MODE ?? 'strict',
+      tier: process.env.REVIEW_GATE_TIER ?? 'default',
     })
     stdout.write(JSON.stringify(result) + '\n')
     return REVIEW_GATE_EXIT.ok
