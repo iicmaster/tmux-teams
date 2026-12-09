@@ -5,11 +5,12 @@
 // subagents (Persona + Skills + Scripts) across all 5 harnesses. Zero external
 // runtime dependencies: Node 20+ built-ins only.
 import { execFileSync, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import {
-  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -34,6 +35,8 @@ export const DASHBOARD_SCHEMA = 'tmux-teams.dashboard'
 export const DASHBOARD_VERSION = 1
 export const DASHBOARD_HTML_FILE = 'dashboard.html'
 export const DASHBOARD_STATE_FILE = 'dashboard.json'
+export const DASHBOARD_REGISTRY_SCHEMA = 'tmux-teams.dashboard.registry'
+export const DASHBOARD_REGISTRY_FILE = 'dashboard-registry.json'
 
 const MANAGED_MARKER_RE = /managed-by:\s*tmux-teams-setup;\s*template_version:\s*([^;\s]+);/
 
@@ -248,8 +251,212 @@ export function analyzeWorkflowGraph({ entry, nodes = [], edges = [] } = {}) {
   }
 }
 
-export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH } = {}) {
+export function computeProjectKey(projectRoot) {
+  const canon = canonicalPath(projectRoot)
+  const slug = basename(canon)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32) || 'project'
+  const hash = createHash('sha256').update(canon, 'utf8').digest('hex').slice(0, 8)
+  return `${slug}-${hash}`
+}
+
+export function resolveRegistryPath(env = process.env) {
+  const raw = env?.TMUX_TEAMS_DASHBOARD_REGISTRY
+  if (raw === '0' || raw === 'off' || raw === 'none') return null
+  if (typeof raw === 'string' && raw.trim()) return resolve(raw.trim())
+  if (env?.NODE_TEST_CONTEXT) return null
+  return join(homedir(), '.tmux-teams', DASHBOARD_REGISTRY_FILE)
+}
+
+export function resolvePrimaryProjectRoot(projectRoot) {
   const repo = resolve(projectRoot)
+  let raw = ''
+  try {
+    raw = execFileSync('git', ['-C', repo, 'worktree', 'list', '--porcelain'], {
+      encoding: 'utf8',
+      timeout: 1500,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+  } catch {
+    return repo
+  }
+  const firstLine = String(raw || '').split(/\r?\n/).find((l) => l.startsWith('worktree '))
+  if (!firstLine) return repo
+  const mainRoot = firstLine.slice('worktree '.length).trim()
+  if (!mainRoot || canonicalPath(mainRoot) === canonicalPath(repo)) return repo
+  if (existsSync(join(mainRoot, '.tmux-teams'))) {
+    return resolve(mainRoot)
+  }
+  return repo
+}
+
+export function readDashboardRegistry({ registryPath, env = process.env } = {}) {
+  const empty = { schema: DASHBOARD_REGISTRY_SCHEMA, version: 1, projects: {} }
+  const target = registryPath !== undefined ? (registryPath ? resolve(registryPath) : null) : resolveRegistryPath(env)
+  if (!target || !existsSync(target)) return empty
+  try {
+    if (lstatSync(target).isSymbolicLink()) return empty
+    const parsed = JSON.parse(readFileSync(target, 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.projects !== 'object' || Array.isArray(parsed.projects)) {
+      return empty
+    }
+    return {
+      schema: DASHBOARD_REGISTRY_SCHEMA,
+      version: 1,
+      projects: { ...parsed.projects },
+    }
+  } catch {
+    return empty
+  }
+}
+
+export function registerDashboardProject(projectRoot, meta = {}, { registryPath, env = process.env } = {}) {
+  const target = registryPath !== undefined ? (registryPath ? resolve(registryPath) : null) : resolveRegistryPath(env)
+  if (!target) return null
+  try {
+    const parent = dirname(target)
+    try {
+      if (lstatSync(parent).isSymbolicLink()) return null
+    } catch {}
+    mkdirSync(parent, { recursive: true })
+    if (lstatSync(parent).isSymbolicLink()) return null
+    try {
+      if (lstatSync(target).isSymbolicLink()) return null
+    } catch {}
+
+    const current = readDashboardRegistry({ registryPath: target, env })
+    const canon = canonicalPath(projectRoot)
+    const projectKey = computeProjectKey(canon)
+    const existing = current.projects[projectKey] || null
+    const clearServer = Boolean(meta?.clearServer)
+    const entry = {
+      project_key: projectKey,
+      project_id: meta.project_id || existing?.project_id || basename(canon) || 'project',
+      project_root: canon,
+      url: clearServer ? null : (meta.url ?? existing?.url ?? null),
+      port: clearServer ? null : (meta.port ?? existing?.port ?? null),
+      pid: clearServer ? null : (meta.pid ?? existing?.pid ?? null),
+      updated_at: new Date().toISOString(),
+    }
+    const next = {
+      schema: DASHBOARD_REGISTRY_SCHEMA,
+      version: 1,
+      projects: {
+        ...current.projects,
+        [projectKey]: entry,
+      },
+    }
+    const tmp = `${target}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`
+    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+    renameSync(tmp, target)
+    return entry
+  } catch {
+    return null
+  }
+}
+
+export function listRegisteredProjects({ currentProjectRoot = null, registryPath, env = process.env } = {}) {
+  const reg = readDashboardRegistry({ registryPath, env })
+  const currentCanon = currentProjectRoot ? canonicalPath(currentProjectRoot) : null
+  const currentKey = currentCanon ? computeProjectKey(currentCanon) : null
+  const map = new Map()
+
+  for (const [key, entry] of Object.entries(reg.projects || {})) {
+    if (!entry?.project_root || !existsSync(entry.project_root)) continue
+    const canon = canonicalPath(entry.project_root)
+    const projectKey = entry.project_key || computeProjectKey(canon)
+    if (key !== projectKey && map.has(projectKey)) continue
+    const alive = Boolean(
+      Number.isInteger(entry.pid)
+      && pidAlive(entry.pid)
+      && parseLoopbackDashboardUrl(entry.url, entry.port ?? null),
+    )
+    map.set(projectKey, {
+      project_key: projectKey,
+      project_id: entry.project_id || basename(canon) || 'project',
+      project_root: canon,
+      url: alive ? entry.url : null,
+      port: alive ? entry.port : null,
+      pid: alive ? entry.pid : null,
+      server_alive: alive,
+      is_current: currentKey === projectKey,
+    })
+  }
+
+  if (currentCanon && currentKey && !map.has(currentKey)) {
+    map.set(currentKey, {
+      project_key: currentKey,
+      project_id: basename(currentCanon) || 'project',
+      project_root: currentCanon,
+      url: null,
+      port: null,
+      pid: null,
+      server_alive: false,
+      is_current: true,
+    })
+  }
+
+  return [...map.values()].sort((a, b) => {
+    if (a.is_current !== b.is_current) return a.is_current ? -1 : 1
+    const idCmp = String(a.project_id).localeCompare(String(b.project_id))
+    return idCmp !== 0 ? idCmp : String(a.project_key).localeCompare(String(b.project_key))
+  })
+}
+
+export function discoverProjectWorktrees(projectRoot) {
+  const repo = resolve(projectRoot)
+  const primaryCanonical = canonicalPath(repo)
+  const entries = [{ root: repo, canonical: primaryCanonical, branch: null, is_primary: true }]
+  const seen = new Set([primaryCanonical])
+
+  let raw = ''
+  try {
+    raw = execFileSync('git', ['-C', repo, 'worktree', 'list', '--porcelain'], {
+      encoding: 'utf8',
+      timeout: 1500,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+  } catch {
+    return entries
+  }
+
+  const blocks = String(raw || '').split(/\r?\n\r?\n/)
+  for (const block of blocks) {
+    if (!block.trim()) continue
+    let wtPath = null
+    let rawBranch = null
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith('worktree ')) wtPath = line.slice('worktree '.length).trim()
+      else if (line.startsWith('branch ')) rawBranch = line.slice('branch '.length).trim()
+    }
+    if (!wtPath || !existsSync(wtPath)) continue
+    const normalizedPath = wtPath.replace(/\\/g, '/')
+    if (
+      normalizedPath.includes('/.tmux-teams/worktrees/')
+      || (rawBranch && rawBranch.startsWith('refs/heads/tmux-teams/'))
+    ) {
+      continue
+    }
+    const branch = rawBranch
+      ? (rawBranch.startsWith('refs/heads/') ? rawBranch.slice('refs/heads/'.length) : rawBranch)
+      : null
+    const canon = canonicalPath(wtPath)
+    if (canon === primaryCanonical) {
+      if (!entries[0].branch && branch) entries[0].branch = branch
+      continue
+    }
+    if (seen.has(canon)) continue
+    seen.add(canon)
+    entries.push({ root: wtPath, canonical: canon, branch, is_primary: false })
+  }
+  return entries
+}
+
+export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH, registryPath, env = process.env } = {}) {
+  const repo = resolve(projectRoot)
+  const worktrees = discoverProjectWorktrees(repo)
   const modeInfo = resolveProjectWorkflowMode(repo)
   const agentWorkflowPath = join(repo, '.tmux-teams', AGENT_WORKFLOW_FILE)
   const wfRes = existsSync(agentWorkflowPath) ? readAgentWorkflow(repo) : null
@@ -338,41 +545,51 @@ export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH } 
   }
 
   const installed = scanInstalledSubagents(repo, { rosterPath })
-  const rawRuns = summarizeAgentRuns(repo)
-  const runs = rawRuns.map((summary) => {
-    const ledger = readAgentRunLedger(repo, summary.token_id)
-    const events = Array.isArray(ledger?.events) ? ledger.events : []
-    const first = events[0] ?? null
-    const latest = events[events.length - 1] ?? null
-    const receipts = events.filter((e) => e.receipt_identity).map((e) => ({
-      hop_index: e.hop_index,
-      node_id: e.node_id,
-      receipt_identity: e.receipt_identity,
-    }))
-    const recentHops = events
-      .filter((e) => e.event === 'hop_completed' || e.event === 'waiting_human' || e.event === 'blocked' || e.event === 'completed')
-      .slice(-5)
-      .map((e) => ({
+  const runs = []
+  const seenTokenIds = new Set()
+  for (const wt of worktrees) {
+    const rawRuns = summarizeAgentRuns(wt.root)
+    for (const summary of rawRuns) {
+      if (seenTokenIds.has(summary.token_id)) continue
+      seenTokenIds.add(summary.token_id)
+      const ledger = readAgentRunLedger(wt.root, summary.token_id)
+      const events = Array.isArray(ledger?.events) ? ledger.events : []
+      const first = events[0] ?? null
+      const latest = events[events.length - 1] ?? null
+      const receipts = events.filter((e) => e.receipt_identity).map((e) => ({
         hop_index: e.hop_index,
         node_id: e.node_id,
-        event: e.event,
-        verdict: e.verdict,
-        verdict_source: e.verdict_source,
         receipt_identity: e.receipt_identity,
-        summary: e.summary,
       }))
-    const specEvent = [...events].reverse().find((e) => e.spec_path || e.spec_hash) ?? null
-    return {
-      ...summary,
-      prompt: first?.prompt ?? null,
-      spec_path: specEvent?.spec_path ?? null,
-      spec_hash: specEvent?.spec_hash ?? null,
-      started_at: first?.at ?? null,
-      updated_at: latest?.at ?? null,
-      latest_receipt: receipts.length > 0 ? receipts[receipts.length - 1].receipt_identity : null,
-      recent_hops: recentHops,
+      const recentHops = events
+        .filter((e) => e.event === 'hop_completed' || e.event === 'waiting_human' || e.event === 'blocked' || e.event === 'completed')
+        .slice(-5)
+        .map((e) => ({
+          hop_index: e.hop_index,
+          node_id: e.node_id,
+          event: e.event,
+          verdict: e.verdict,
+          verdict_source: e.verdict_source,
+          receipt_identity: e.receipt_identity,
+          summary: e.summary,
+        }))
+      const specEvent = [...events].reverse().find((e) => e.spec_path || e.spec_hash) ?? null
+      runs.push({
+        ...summary,
+        prompt: first?.prompt ?? null,
+        spec_path: specEvent?.spec_path ?? null,
+        spec_hash: specEvent?.spec_hash ?? null,
+        started_at: first?.at ?? null,
+        updated_at: latest?.at ?? null,
+        latest_receipt: receipts.length > 0 ? receipts[receipts.length - 1].receipt_identity : null,
+        recent_hops: recentHops,
+        worktree_root: wt.root,
+        worktree_name: wt.is_primary ? null : basename(wt.root),
+        worktree_branch: wt.branch,
+      })
     }
-  }).sort((a, b) => String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')))
+  }
+  runs.sort((a, b) => String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')))
 
   const claimedPaths = new Set()
   const claimedHashes = new Set()
@@ -380,7 +597,25 @@ export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH } 
     if (r.spec_path) claimedPaths.add(r.spec_path.replace(/\\/g, '/'))
     if (r.spec_hash) claimedHashes.add(r.spec_hash)
   }
-  const queuedSpecs = scanQueuedSpecs(repo, { claimedPaths, claimedHashes })
+  const queuedSpecs = []
+  const seenSpecHashes = new Set()
+  const seenSpecKeys = new Set()
+  for (const wt of worktrees) {
+    const wtSpecs = scanQueuedSpecs(wt.root, { claimedPaths, claimedHashes })
+    for (const spec of wtSpecs) {
+      const specKey = `${wt.canonical}:${spec.spec_path}`
+      if (seenSpecHashes.has(spec.spec_hash) || seenSpecKeys.has(specKey)) continue
+      seenSpecHashes.add(spec.spec_hash)
+      seenSpecKeys.add(specKey)
+      queuedSpecs.push({
+        ...spec,
+        worktree_root: wt.root,
+        worktree_name: wt.is_primary ? null : basename(wt.root),
+        worktree_branch: wt.branch,
+      })
+    }
+  }
+  queuedSpecs.sort((a, b) => String(b.updated_at ?? '').localeCompare(String(a.updated_at ?? '')))
   const kanban = {
     todo: queuedSpecs.filter((s) => s.declared_status === 'todo'),
     doing: runs.filter((r) => r.status === 'running' || r.status === 'waiting_human' || r.status === 'blocked'),
@@ -414,6 +649,7 @@ export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH } 
   return {
     schema: DASHBOARD_SCHEMA,
     version: DASHBOARD_VERSION,
+    project_key: computeProjectKey(repo),
     project_id: projectId,
     project_root: repo,
     mode: modeInfo.mode,
@@ -424,6 +660,13 @@ export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH } 
     workflows,
     configured_agents: configuredAgents,
     subagents: installed.subagents,
+    worktrees: worktrees.map((w) => ({
+      root: w.root,
+      name: basename(w.root),
+      branch: w.branch,
+      is_primary: w.is_primary,
+    })),
+    projects: listRegisteredProjects({ currentProjectRoot: repo, registryPath, env }),
     runs,
     kanban,
     sibling_pages: siblingPages,
@@ -802,6 +1045,8 @@ dialog.dialog#diagram-modal[open]{display:flex;flex-direction:column;height:calc
 .hop-list{margin:.4rem 0 0;padding-left:1.1rem;font-size:.82rem;color:var(--muted-foreground)}
 .empty{color:var(--muted-foreground);font-size:.9rem;padding:.5rem 0}
 .cmd-box{margin-top:.35rem;padding:.45rem .65rem;background:var(--muted);color:var(--foreground);border:1px solid var(--border);border-radius:var(--radius-md);font-size:.78rem;overflow-x:auto}
+.project-select{height:2rem;max-width:240px;padding:0 .55rem;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:.8rem;cursor:pointer}
+.project-select:focus-visible{outline:2px solid var(--ring);outline-offset:1px}
 a.nav-link{font-size:.8rem;color:var(--status-accent);text-decoration:none}
 a.nav-link:hover{text-decoration:underline}
 `.trim()
@@ -814,6 +1059,35 @@ a.nav-link:hover{text-decoration:underline}
   let latestState = null;
   let openModalWfId = null;
   const zoomView = { scale: 1, tx: 0, ty: 0, natW: 800, natH: 300 };
+  const initial = JSON.parse(document.getElementById('initial-state').textContent);
+  let activeProjectKey = (new URLSearchParams(location.search)).get('project') || initial.project_key || '';
+
+  function renderProjectSwitcher(state){
+    const switcher = document.getElementById('project-switcher');
+    const tabBtn = document.getElementById('open-project-tab-btn');
+    const projects = Array.isArray(state.projects) ? state.projects : [];
+    const currentKey = state.project_key || activeProjectKey || '';
+    if (switcher) {
+      const idCounts = {};
+      for (const p of projects) {
+        const name = p.project_id || 'project';
+        idCounts[name] = (idCounts[name] || 0) + 1;
+      }
+      switcher.innerHTML = projects.map((p) => {
+        const name = p.project_id || 'project';
+        const suffix = (idCounts[name] > 1 && p.project_key) ? ' [' + p.project_key.slice(-8) + ']' : '';
+        const liveTag = p.server_alive ? ' (live)' : '';
+        return '<option value="' + esc(p.project_key) + '">' + esc(name + suffix + liveTag) + '</option>';
+      }).join('');
+      if (currentKey) switcher.value = currentKey;
+      switcher.disabled = projects.length <= 1;
+    }
+    if (tabBtn) {
+      const canOpen = (location.protocol === 'http:' || location.protocol === 'https:') && Boolean(currentKey);
+      tabBtn.style.display = canOpen ? '' : 'none';
+      if (canOpen) tabBtn.href = '/?project=' + encodeURIComponent(currentKey);
+    }
+  }
 
   function syncThemeButton(){
     const btn = document.getElementById('theme-toggle-btn');
@@ -929,10 +1203,13 @@ a.nav-link:hover{text-decoration:underline}
 
   function render(state){
     latestState = state;
+    if (state.project_key) activeProjectKey = state.project_key;
+    document.title = (state.project_id || 'tmux-teams') + ' — tmux-teams Live Dashboard';
     document.getElementById('proj-title').textContent = state.project_id || 'tmux-teams';
     document.getElementById('mode-pill').textContent = 'mode: ' + (state.mode || 'unconfigured');
     document.getElementById('proj-path').textContent = state.project_root || '';
     document.getElementById('updated-at').textContent = 'Updated: ' + (state.updated_at || '');
+    renderProjectSwitcher(state);
     const c = state.counts || {};
     document.getElementById('kpi-wf').textContent = String(c.workflows ?? 0);
     const loopWf = c.loopable_workflows ?? 0;
@@ -1013,7 +1290,7 @@ a.nav-link:hover{text-decoration:underline}
     document.getElementById('kanban-todo').innerHTML = (kanban.todo || []).length === 0
       ? '<div class="empty">No queued specs. Run <code>/task-add "..."</code> to queue work.</div>'
       : kanban.todo.map((t) => '<div class="card task-card todo-card">'
-          + '<div class="card-head"><div class="card-title">' + esc(t.title) + '</div><span class="badge" data-variant="outline" data-tone="accent">' + esc(t.workflow_hint || 'party-auto') + '</span></div>'
+          + '<div class="card-head"><div class="card-title">' + esc(t.title) + '</div><div class="tags">' + (t.worktree_name ? '<span class="badge tag" data-variant="secondary">worktree: ' + esc(t.worktree_name) + '</span>' : '') + '<span class="badge" data-variant="outline" data-tone="accent">' + esc(t.workflow_hint || 'party-auto') + '</span></div></div>'
           + '<div class="subpath"><code>' + esc(t.spec_path) + '</code></div>'
           + '<div class="cmd-box">Run: <code>/task-run ' + esc(t.spec_path) + '</code></div>'
           + '</div>').join('');
@@ -1023,8 +1300,9 @@ a.nav-link:hover{text-decoration:underline}
       : kanban.doing.map((r) => {
           const wfObj = wfById[r.workflow_id] || null;
           const hops = (r.recent_hops || []).map((h) => '<li>hop ' + esc(h.hop_index) + ' [<code>' + esc(h.node_id) + '</code>] → <strong>' + esc(h.verdict || h.event) + '</strong>' + (h.verdict_source ? ' (' + esc(h.verdict_source) + ')' : '') + (h.receipt_identity ? ' · receipt: <code>' + esc(h.receipt_identity) + '</code>' : '') + '</li>').join('');
+          const rootFlag = (r.worktree_root && r.worktree_root !== state.project_root) ? '--project-root ' + esc(JSON.stringify(r.worktree_root)) + ' ' : '';
           const nextCmd = r.pending_gate
-            ? '<div class="cmd-box">Gate <code>' + esc(r.pending_gate.node_id) + '</code>:<br><code>node plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs --answer ' + esc(r.token_id) + ' --hop ' + esc(r.pending_gate.hop_index) + ' --question-hash ' + esc(r.pending_gate.question_hash) + ' --outcome approved --text "approved" --resume</code></div>'
+            ? '<div class="cmd-box">Gate <code>' + esc(r.pending_gate.node_id) + '</code>:<br><code>node plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs ' + rootFlag + '--answer ' + esc(r.token_id) + ' --hop ' + esc(r.pending_gate.hop_index) + ' --question-hash ' + esc(r.pending_gate.question_hash) + ' --outcome approved --text "approved" --resume</code></div>'
             : '';
           const blockBox = r.block_reason ? '<div class="cmd-box">Blocked: ' + esc(r.block_reason) + '</div>' : '';
           const diagramBlock = wfObj
@@ -1034,7 +1312,7 @@ a.nav-link:hover{text-decoration:underline}
             ? '<button class="btn" data-variant="outline" data-size="xs" type="button" data-zoom-wf="' + esc(wfObj.id) + '" data-zoom-node="' + esc(r.current_node || '') + '">&#x26F6; Fullscreen</button>'
             : '';
           return '<div class="card task-card doing-wf-card">'
-            + '<div class="card-head"><div><div class="card-title">' + esc(r.token_id) + '</div><div class="tags" style="margin-top:.25rem"><span class="badge tag" data-variant="secondary">' + esc(r.workflow_id || '-') + '</span><span class="badge tag" data-variant="secondary">active node: <strong>' + esc(r.current_node || '-') + '</strong></span><span class="badge tag" data-variant="secondary">hops: ' + esc(r.hops ?? 0) + '</span></div></div><div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap"><span class="badge" data-variant="outline" data-tone="' + statusClass(r.status) + '">' + esc(r.status) + '</span>' + zoomBtn + '</div></div>'
+            + '<div class="card-head"><div><div class="card-title">' + esc(r.token_id) + '</div><div class="tags" style="margin-top:.25rem">' + (r.worktree_name ? '<span class="badge tag" data-variant="secondary">worktree: ' + esc(r.worktree_name) + '</span>' : '') + '<span class="badge tag" data-variant="secondary">' + esc(r.workflow_id || '-') + '</span><span class="badge tag" data-variant="secondary">active node: <strong>' + esc(r.current_node || '-') + '</strong></span><span class="badge tag" data-variant="secondary">hops: ' + esc(r.hops ?? 0) + '</span></div></div><div style="display:flex;align-items:center;gap:.4rem;flex-wrap:wrap"><span class="badge" data-variant="outline" data-tone="' + statusClass(r.status) + '">' + esc(r.status) + '</span>' + zoomBtn + '</div></div>'
             + (r.prompt ? '<div style="font-size:.82rem">' + esc(r.prompt) + '</div>' : '')
             + (r.spec_path ? '<div class="subpath">spec: <code>' + esc(r.spec_path) + '</code></div>' : '')
             + diagramBlock
@@ -1049,7 +1327,7 @@ a.nav-link:hover{text-decoration:underline}
           const hops = (r.recent_hops || []).slice(-3).map((h) => '<li>hop ' + esc(h.hop_index) + ' [<code>' + esc(h.node_id) + '</code>] → <strong>' + esc(h.verdict || h.event) + '</strong></li>').join('');
           return '<div class="card task-card done-card">'
             + '<div class="card-head"><div class="card-title">' + esc(r.token_id) + '</div><span class="badge" data-variant="outline" data-tone="good">' + esc(r.status) + '</span></div>'
-            + '<div class="tags"><span class="badge tag" data-variant="secondary">' + esc(r.workflow_id || '-') + '</span><span class="badge tag" data-variant="secondary">hops: ' + esc(r.hops ?? 0) + '</span></div>'
+            + '<div class="tags">' + (r.worktree_name ? '<span class="badge tag" data-variant="secondary">worktree: ' + esc(r.worktree_name) + '</span>' : '') + '<span class="badge tag" data-variant="secondary">' + esc(r.workflow_id || '-') + '</span><span class="badge tag" data-variant="secondary">hops: ' + esc(r.hops ?? 0) + '</span></div>'
             + (r.prompt ? '<div style="font-size:.82rem">' + esc(r.prompt) + '</div>' : '')
             + (r.spec_path ? '<div class="subpath">spec: <code>' + esc(r.spec_path) + '</code></div>' : '')
             + (r.latest_receipt ? '<div class="subpath">receipt: <code>' + esc(r.latest_receipt) + '</code></div>' : '')
@@ -1058,7 +1336,6 @@ a.nav-link:hover{text-decoration:underline}
         }).join('');
   }
 
-  const initial = JSON.parse(document.getElementById('initial-state').textContent);
   render(initial);
 
   document.addEventListener('click', (ev) => {
@@ -1122,7 +1399,8 @@ a.nav-link:hover{text-decoration:underline}
   async function refresh() {
     if (!isHttp) return;
     try {
-      const res = await fetch('/api/state', { cache: 'no-store' });
+      const query = activeProjectKey ? '?project=' + encodeURIComponent(activeProjectKey) : '';
+      const res = await fetch('/api/state' + query, { cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const next = await res.json();
       render(next);
@@ -1136,6 +1414,19 @@ a.nav-link:hover{text-decoration:underline}
       liveBadge.setAttribute('data-variant', 'outline');
       liveBadge.setAttribute('data-tone', 'warn');
     }
+  }
+  const switcherEl = document.getElementById('project-switcher');
+  if (switcherEl) {
+    switcherEl.addEventListener('change', () => {
+      const chosen = switcherEl.value;
+      if (!chosen) return;
+      activeProjectKey = chosen;
+      closeDiagramModal();
+      if (isHttp && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+        history.replaceState(null, '', '/?project=' + encodeURIComponent(chosen));
+      }
+      refresh();
+    });
   }
   document.getElementById('refresh-btn').addEventListener('click', refresh);
   if (isHttp) {
@@ -1180,6 +1471,8 @@ ${css}
       </div>
       <div class="controls">
         ${siblingLinks}
+        <select id="project-switcher" class="project-select" aria-label="Switch project" title="Switch project board"></select>
+        <a id="open-project-tab-btn" class="btn" data-variant="outline" data-size="sm" href="#" target="_blank" rel="noopener" title="Open selected project in a new tab">&#x2197; New tab</a>
         <span id="live-badge" class="badge" data-variant="outline" data-tone="accent">Loading…</span>
         <span id="updated-at" class="subpath">Updated: ${escapeHtml(state.updated_at)}</span>
         <button id="theme-toggle-btn" class="btn" data-variant="outline" data-size="sm" type="button" title="Toggle light/dark theme">☀ Light</button>
@@ -1308,20 +1601,31 @@ function assertConfinedWritePath(rootDir, targetPath) {
   return absTarget
 }
 
-export function writeDashboardSnapshot(projectRoot) {
+export function writeDashboardSnapshot(projectRoot, { registryPath, env = process.env } = {}) {
   const repo = resolve(projectRoot)
   const dir = join(repo, '.tmux-teams')
   const htmlPath = assertConfinedWritePath(repo, join(dir, DASHBOARD_HTML_FILE))
   mkdirSync(dir, { recursive: true })
   assertConfinedWritePath(repo, htmlPath)
-  const state = collectDashboardState(repo)
+  const state = collectDashboardState(repo, { registryPath, env })
   writeFileSync(htmlPath, renderDashboardHtml(state), 'utf8')
+  try {
+    registerDashboardProject(repo, { project_id: state.project_id }, { registryPath, env })
+  } catch {}
   return { htmlPath, state }
 }
 
-export function startDashboardServer(projectRoot, { port = 0, host = '127.0.0.1', stateFile = null } = {}) {
+export function startDashboardServer(projectRoot, { port = 0, host = '127.0.0.1', stateFile = null, registryPath, env = process.env } = {}) {
   const repo = resolve(projectRoot)
   const targetStateFile = stateFile ? resolve(repo, stateFile) : null
+  const primaryProjectKey = computeProjectKey(repo)
+  const resolveTargetProject = (requestedKey) => {
+    const projects = listRegisteredProjects({ currentProjectRoot: repo, registryPath, env })
+    if (!requestedKey) return { ok: true, root: repo, project_key: primaryProjectKey, projects }
+    const match = projects.find((p) => p.project_key === requestedKey)
+    if (!match || !existsSync(match.project_root)) return { ok: false, projects }
+    return { ok: true, root: match.project_root, project_key: match.project_key, projects }
+  }
   const server = createServer((req, res) => {
     const hostHeader = String(req.headers?.host ?? '').trim().toLowerCase()
     if (!/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(hostHeader)) {
@@ -1329,20 +1633,47 @@ export function startDashboardServer(projectRoot, { port = 0, host = '127.0.0.1'
       res.end('Forbidden')
       return
     }
-    const reqPath = (req.url || '/').split('?')[0]
+    let reqUrl
+    try {
+      reqUrl = new URL(req.url || '/', 'http://127.0.0.1')
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('Bad request')
+      return
+    }
+    const reqPath = reqUrl.pathname
+    const requestedKey = reqUrl.searchParams.get('project')
     if (reqPath === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
-      res.end(JSON.stringify({ ok: true, pid: process.pid, project_root: repo }))
+      res.end(JSON.stringify({ ok: true, pid: process.pid, project_root: repo, project_key: primaryProjectKey }))
+      return
+    }
+    if (reqPath === '/api/projects') {
+      const projects = listRegisteredProjects({ currentProjectRoot: repo, registryPath, env })
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+      res.end(JSON.stringify({ ok: true, current_project_key: primaryProjectKey, projects }))
       return
     }
     if (reqPath === '/api/state') {
-      const state = collectDashboardState(repo)
+      const target = resolveTargetProject(requestedKey)
+      if (!target.ok) {
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify({ ok: false, error: 'unknown_project' }))
+        return
+      }
+      const state = collectDashboardState(target.root, { registryPath, env })
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
       res.end(JSON.stringify(state))
       return
     }
     if (reqPath === '/' || reqPath === '/index.html' || reqPath === '/dashboard.html') {
-      const html = renderDashboardHtml(collectDashboardState(repo))
+      const target = resolveTargetProject(requestedKey)
+      if (!target.ok) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('Unknown project')
+        return
+      }
+      const html = renderDashboardHtml(collectDashboardState(target.root, { registryPath, env }))
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
       res.end(html)
       return
@@ -1385,6 +1716,9 @@ export function startDashboardServer(projectRoot, { port = 0, host = '127.0.0.1'
           return
         }
       }
+      try {
+        registerDashboardProject(repo, { url, port: boundPort, pid: process.pid }, { registryPath, env })
+      } catch {}
       resolvePromise({
         server,
         port: boundPort,
@@ -1399,6 +1733,12 @@ export function startDashboardServer(projectRoot, { port = 0, host = '127.0.0.1'
                 }
               } catch {}
             }
+            try {
+              const reg = readDashboardRegistry({ registryPath, env })
+              if (reg.projects?.[primaryProjectKey]?.pid === process.pid) {
+                registerDashboardProject(repo, { clearServer: true }, { registryPath, env })
+              }
+            } catch {}
             closeResolve()
           })
         }),
@@ -1494,9 +1834,11 @@ export async function ensureDashboard(projectRoot, {
   port = 0,
   env = process.env,
   opener = openBrowserUrl,
+  registryPath,
 } = {}) {
-  const repo = resolve(projectRoot)
-  const { htmlPath } = writeDashboardSnapshot(repo)
+  const repo = resolvePrimaryProjectRoot(projectRoot)
+  const projectKey = computeProjectKey(repo)
+  const { htmlPath } = writeDashboardSnapshot(repo, { registryPath, env })
   const statePath = join(repo, '.tmux-teams', DASHBOARD_STATE_FILE)
 
   const disabledByEnv = env.TMUX_TEAMS_NO_DASHBOARD === '1'
@@ -1505,6 +1847,7 @@ export async function ensureDashboard(projectRoot, {
     return {
       ok: true,
       mode: 'snapshot_only',
+      project_key: projectKey,
       htmlPath,
       statePath,
       url: null,
@@ -1581,11 +1924,17 @@ export async function ensureDashboard(projectRoot, {
     && !env.CI
     && (env.NODE_ENV !== 'test' || env.TMUX_TEAMS_ALLOW_TEST_OPEN === '1'),
   )
+  if (active?.url) {
+    try {
+      registerDashboardProject(repo, { url: active.url, port: active.port, pid: active.pid }, { registryPath, env })
+    } catch {}
+  }
   const opened = shouldOpen ? Boolean(opener(active.url, { env })) : false
 
   return {
     ok: true,
     mode: active?.url ? 'live' : 'snapshot_only',
+    project_key: projectKey,
     htmlPath,
     statePath,
     url: active?.url ?? null,
@@ -1624,8 +1973,8 @@ function verifyDashboardPidSync(state, expectedRepo) {
   }
 }
 
-export function stopDashboard(projectRoot) {
-  const repo = resolve(projectRoot)
+export function stopDashboard(projectRoot, { registryPath, env = process.env } = {}) {
+  const repo = resolvePrimaryProjectRoot(projectRoot)
   const statePath = join(repo, '.tmux-teams', DASHBOARD_STATE_FILE)
   if (!existsSync(statePath)) {
     return { ok: true, stopped: false, pid: null, reason: 'not_running' }
@@ -1640,6 +1989,7 @@ export function stopDashboard(projectRoot) {
       process.kill(pid, 'SIGTERM')
       stopped = true
       try { rmSync(statePath, { force: true }) } catch {}
+      try { registerDashboardProject(repo, { clearServer: true }, { registryPath, env }) } catch {}
     } catch {
       stopped = false
       reason = 'kill_failed'
@@ -1648,6 +1998,7 @@ export function stopDashboard(projectRoot) {
     reason = 'unverified_state'
     if (!Number.isInteger(pid) || !pidAlive(pid)) {
       try { rmSync(statePath, { force: true }) } catch {}
+      try { registerDashboardProject(repo, { clearServer: true }, { registryPath, env }) } catch {}
     }
   }
   return { ok: true, stopped, pid: pid ?? null, ...(reason ? { reason } : {}) }
@@ -1690,6 +2041,20 @@ async function runCli(argv) {
   }
 
   const repo = resolve(repoArg)
+  if (cmd === 'list') {
+    const projects = listRegisteredProjects()
+    if (asJson) {
+      console.log(JSON.stringify({ ok: true, projects }, null, 2))
+    } else if (projects.length === 0) {
+      console.log('no registered projects')
+    } else {
+      for (const p of projects) {
+        const status = p.server_alive ? `live (${p.url})` : 'snapshot/offline'
+        console.log(`${p.project_key} | ${p.project_id} | ${status} | ${p.project_root}`)
+      }
+    }
+    return 0
+  }
   if (cmd === 'json') {
     console.log(JSON.stringify(collectDashboardState(repo), null, 2))
     return 0
@@ -1729,7 +2094,7 @@ async function runCli(argv) {
     process.on('SIGTERM', shutdown)
     return null
   }
-  console.error('usage: dashboard.mjs [json|once|open|serve|stop] [repo] [--port N] [--no-open] [--json]')
+  console.error('usage: dashboard.mjs [list|json|once|open|serve|stop] [repo] [--port N] [--no-open] [--json]')
   return 2
 }
 

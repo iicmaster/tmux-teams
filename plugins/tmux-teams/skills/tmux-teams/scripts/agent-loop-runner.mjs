@@ -1080,6 +1080,21 @@ export function resolveReviewPrimaryModel({ wf, agents, artifacts, nodeId, kind 
   return null
 }
 
+export function inferReviewPartyType({ kind, prompt = '', specPath = '', diffExcerpt = '' } = {}) {
+  if (kind === 'plan_review') return 'plan_critique'
+  const text = `${prompt ?? ''}\n${specPath ?? ''}\n${diffExcerpt ?? ''}`.toLowerCase()
+  if (/\b(auth|authz|oauth|token|secret|symlink|ssrf|sandbox|confinement|xss|csrf|injection|permission|security)\b/.test(text)) {
+    return 'security_audit'
+  }
+  if (/\b(release|deploy|migration|rollback|ci\/cd|bump|tag|upgrade|helm|dockerfile)\b/.test(text)) {
+    return 'release_ops'
+  }
+  if (/\b(ux|ui|dashboard|layout|modal|kanban|css|shadcn|accessibility|a11y|onboarding|copy)\b/.test(text)) {
+    return 'ux_product'
+  }
+  return 'code_review'
+}
+
 function defaultExecReviewGate({ repo, workdir, kind, packetPath, reviewGateMode = null, reviewTier = null }) {
   const realGate = realpathSync(REVIEW_GATE_SCRIPT)
   const targetRepo = resolve(workdir || repo)
@@ -1694,12 +1709,27 @@ export async function runAgentWorkflow(repo, {
         const diffExcerpt = node.kind === 'completion_review' && isGitRepo(workdir)
           ? spawnSync('git', ['diff', 'HEAD', '--', '.', ':!.tmux-teams', ':!.mailbox-out'], { cwd: workdir, encoding: 'utf8' }).stdout.slice(0, 10240)
           : null
+        const reviewScope = node.kind === 'plan_review'
+          ? { schema: 'tmux-teams.pre-dispatch-plan-review.v1', stage: 'before_worker_dispatch' }
+          : (node.kind === 'completion_review'
+            ? { schema: 'tmux-teams.post-execution-completion-review.v1', stage: 'after_execution' }
+            : null)
+        const partyType = inferReviewPartyType({
+          kind: node.kind,
+          prompt: effectivePrompt,
+          specPath: effectiveSpecPath,
+          diffExcerpt,
+        })
         writeFileSync(packetPath, JSON.stringify({
           primary: primaryCandidate,
           objective: `${workflowId} ${node.kind} for ${tokenId}: ${effectivePrompt || effectiveSpecPath || 'review task'}`,
           spec: specText,
           recent_artifacts: recentOutboxes,
           diff_excerpt: diffExcerpt,
+          review_gate: {
+            ...(reviewScope ? { review_scope: reviewScope } : {}),
+            party_type: partyType,
+          },
         }, null, 2), 'utf8')
         const revRes = await execReviewGate({
           repo,

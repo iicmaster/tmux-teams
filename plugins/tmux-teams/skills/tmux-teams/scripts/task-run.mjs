@@ -18,7 +18,18 @@ import {
   runAgentWorkflow,
   verifyTokenWorktree,
 } from './agent-loop-runner.mjs'
+import { DASHBOARD_HTML_FILE, writeDashboardSnapshot } from './dashboard.mjs'
 import { AGENT_ID_RE } from './workflow-graph.mjs'
+
+function refreshDashboardSnapshotIfPresent(repo) {
+  try {
+    if (existsSync(join(repo, '.tmux-teams', DASHBOARD_HTML_FILE))) {
+      writeDashboardSnapshot(repo)
+    }
+  } catch {
+    // Non-fatal: dashboard refresh must never fail a task run
+  }
+}
 
 function sha256Text(text) {
   return `sha256:${createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex')}`
@@ -345,6 +356,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       slugSeed: specTitle,
       content: queuedMarkdown,
     })
+    refreshDashboardSnapshotIfPresent(repo)
     return {
       ok: true,
       exitCode: 0,
@@ -434,6 +446,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
     const persistedSpec = ans.spec_path ? { specPath: ans.spec_path, specHash: ans.spec_hash } : null
 
     if (opts.specOnly) {
+      refreshDashboardSnapshotIfPresent(repo)
       return {
         ok: true,
         exitCode: 0,
@@ -455,6 +468,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
         reviewTier: opts.reviewTier ?? ledgerBefore.state?.reviewTier ?? null,
         executors,
       })
+      refreshDashboardSnapshotIfPresent(repo)
       return attachNextCommand(repo, {
         ok: resumed.ok,
         exitCode: resumed.ok ? 0 : 1,
@@ -463,6 +477,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       })
     }
 
+    refreshDashboardSnapshotIfPresent(repo)
     return {
       ok: true,
       exitCode: 0,
@@ -490,6 +505,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       reviewTier: opts.reviewTier ?? ledger.state.reviewTier ?? null,
       executors,
     })
+    refreshDashboardSnapshotIfPresent(repo)
     return attachNextCommand(repo, { ok: res.ok, exitCode: res.ok ? 0 : 1, ...res })
   }
 
@@ -533,6 +549,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
     reviewTier: opts.reviewTier,
     executors,
   })
+  refreshDashboardSnapshotIfPresent(repo)
   return attachNextCommand(repo, { ok: res.ok, exitCode: res.ok ? 0 : 1, ...res })
 }
 

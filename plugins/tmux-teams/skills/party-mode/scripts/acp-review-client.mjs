@@ -257,15 +257,47 @@ function runnerOwnedReviewScopeInstructions(packet, expectedStage) {
   return instructions
 }
 
+export const VALID_PARTY_TYPES = Object.freeze(new Set([
+  'plan_critique',
+  'code_review',
+  'security_audit',
+  'ux_product',
+  'release_ops',
+]))
+
 function runnerOwnedRoundTableInstruction(packet) {
+  const partyType = packet?.review_gate?.party_type
+  if (partyType !== undefined) {
+    if (typeof partyType !== 'string' || !VALID_PARTY_TYPES.has(partyType)) {
+      throw new ReviewTransportError('input', 'review party_type is invalid')
+    }
+  }
+  const roster = packet?.review_gate?.party_roster
+  if (roster !== undefined) {
+    if (typeof roster !== 'string' || !roster.trim() || roster.length > 4000) {
+      throw new ReviewTransportError(
+        'input',
+        'review party_roster must be a non-empty string up to 4000 chars',
+      )
+    }
+  }
   const stage = packet?.review_gate?.review_scope?.stage
-  if (stage === 'before_worker_dispatch') {
-    return 'Think as a bmad-party-mode anti-consensus plan-critique round-table: 3-5 named voices (architect, skeptic, operations/risk, verification) challenging hidden assumptions, sequencing, and cheaper alternatives, addressing each other, not merged into consensus. Fold their findings into the single JSON object required below — emit the dialogue nowhere.'
+  const effectiveType = partyType ?? (
+    stage === 'before_worker_dispatch'
+      ? 'plan_critique'
+      : (stage === 'after_execution' ? 'code_review' : 'default')
+  )
+  const advisorParitySuffix = ' Hold real voice-to-voice disagreement (no forced consensus); state each voice bottom line / unresolved dissent inside `assessment` (and non-blocking dissent in `residual_risks`), and state plainly whatever you could not verify. Fold their findings into the single JSON object required below — emit the raw dialogue nowhere.'
+  const rosterBlock = roster ? `\nUse this exact bmad-party-mode roster inside your internal round-table:\n${roster.trim()}` : ''
+  const intros = {
+    plan_critique: 'Think as a bmad-party-mode anti-consensus plan-critique round-table: 3-5 named voices (architect, skeptic, operations/risk, verification) challenging hidden assumptions, sequencing, and cheaper alternatives, addressing each other, not merged into consensus.',
+    code_review: 'Think as a bmad-party-mode adversarial code-review round-table: 3-5 named voices (correctness, security, deletion/edge-case, verification-gap) inspecting the static packet for regressions and missing coverage, addressing each other, not merged into consensus.',
+    security_audit: 'Think as a bmad-party-mode adversarial security-audit round-table: 3-5 named voices (threat-modeler, auth/boundary-breaker, custody/confinement, verification-gap) inspecting trust boundaries, privilege/path confinement, secret handling, and fail-closed invariants, addressing each other, not merged into consensus.',
+    ux_product: 'Think as a bmad-party-mode product-and-UX round-table: 3-5 named voices (PM, UX designer, business analyst, system architect, QA) inspecting user flow clarity, edge-case states, copy/accessibility, and requirement fit, addressing each other, not merged into consensus.',
+    release_ops: 'Think as a bmad-party-mode release-readiness round-table: 3-5 named voices (release engineer, QA/verification, security, PM/rollback-risk) inspecting deployment safety, migrations, backwards compatibility, and rollback paths, addressing each other, not merged into consensus.',
+    default: 'Think as a bmad-party-mode round-table: 3-5 named voices with distinct expertise and genuine disagreements, addressing each other, not merged into consensus.',
   }
-  if (stage === 'after_execution') {
-    return 'Think as a bmad-party-mode adversarial code-review round-table: 3-5 named voices (correctness, security, deletion/edge-case, verification-gap) inspecting the static packet for regressions and missing coverage, addressing each other, not merged into consensus. Fold their findings into the single JSON object required below — emit the dialogue nowhere.'
-  }
-  return 'Think as a bmad-party-mode round-table: 3-5 named voices with distinct expertise and genuine disagreements, addressing each other, not merged into consensus. Fold their findings into the single JSON object required below — emit the dialogue nowhere.'
+  return `${intros[effectiveType] ?? intros.default}${advisorParitySuffix}${rosterBlock}`
 }
 
 const text = (v) => typeof v === 'string' ? v : ''
@@ -766,6 +798,7 @@ export async function runAcpReview({
   const reviewScopeInstructions =
     runnerOwnedReviewScopeInstructions(prepared.packet, expectedStage)
   const coverageInstructions = runnerOwnedCoverageInstructions(prepared.packet)
+  const roundTableInstruction = runnerOwnedRoundTableInstruction(prepared.packet)
   const runRoot = await mkdtemp(join(tempRoot, 'tmux-teams-review-'))
   const cwd = join(runRoot, 'workspace')
   const stateRoot = join(runRoot, 'provider-state', profile.id ?? 'reviewer')
@@ -1287,7 +1320,7 @@ export async function runAcpReview({
         // discussion into the ONE closed-schema JSON object below. The panel
         // and isolation checks still run in the gate; only the reasoning style
         // inside the lane changes. Never emit the dialogue: stdout is the JSON.
-        runnerOwnedRoundTableInstruction(prepared.packet),
+        roundTableInstruction,
         'Return exactly one JSON object and no markdown, prose, tools, or additional JSON documents.',
         'Use exactly this closed schema (no extra keys):',
         '{"schema_version":1,"verdict":"PASS|OBJECTIONS|BLOCKED","assessment":"20-4000 chars explaining what was checked","findings":[{"criterion_id":"stable acceptance-criterion id","category":"correctness|security|tests|docs|operations","location":"file:line or packet section","summary":"8-1000 chars","evidence":"12-2000 chars tied to the packet","blocking":true}],"residual_risks":["bounded risk text"]}',

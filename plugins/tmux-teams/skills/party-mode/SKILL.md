@@ -88,6 +88,15 @@ Party Advise:
 ## Team Size & Subagent Model Routing
 
 - **Critique team size:** Minimum `3`, default `5`, scale up for cross-cutting/high-risk work. Draw personas from `_bmad/_config/agent-manifest.csv` when present, else synthesize distinct roles.
+- **Party Selection by Work Type:** Choose the party circle (both interactive/advisor `--party <id>` and 3-model gate `review_gate.party_type`) to fit the nature of the work (explicit `--party <id>` / `review_gate.party_roster` overrides the default):
+
+| Work Type | Saved Party / Preset | 3-Model Gate `review_gate.party_type` | Primary Focus & Dissent Axis |
+|---|---|---|---|
+| Plan / architecture / tradeoff / options | `--party anti-consensus-club` | `plan_critique` | Hidden assumptions, sequencing, cheaper alternatives, no forced consensus |
+| Code diff / bugfix / refactor / tests | `--party code-review-crew` | `code_review` | Correctness, deletions, regressions, verification gaps |
+| Auth / tokens / symlinks / sandbox / security | `--party code-review-crew` | `security_audit` | Trust boundaries, path confinement, secret handling, fail-closed invariants |
+| UX / UI / dashboard / copy / product fit | `installed` (PM, Sally, Mary, Winston, Amelia) | `ux_product` | User flow clarity, edge states, copy/a11y, requirement alignment |
+| Release / deploy / migration / rollback / CI | `installed` or `code-review-crew` | `release_ops` | Release safety, migrations, backwards compatibility, rollback path |
 - **Frontier always (Master 2026-07-14):**
   - **ALL Codex subagents** (thinking & execution): `gpt-6.2-sol` at `ultra` reasoning effort, passed explicitly via `ACP_MODEL` and `ACP_REASONING_EFFORT` (+ `ACP_EXPECT_*`). Never inherit defaults or route to Spark / pre-6.2 aliases.
   - **ALL Claude subagents:** Opus at maximum reasoning effort.

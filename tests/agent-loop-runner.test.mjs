@@ -19,6 +19,7 @@ import {
   captureTreeDigest,
   ensureTokenWorktree,
   hopOutboxPath,
+  inferReviewPartyType,
   mergeTokenWorktree,
   parseReviewGateReport,
   readAgentRunLedger,
@@ -916,8 +917,16 @@ test('review_gate passes actual AGY worker model as primaryCandidate so tiered p
         }),
         execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
         execReviewGate: ({ packetPath, kind, reviewGateMode, reviewTier }) => {
+          const pkt = JSON.parse(readFileSync(packetPath, 'utf8'))
+          if (kind === 'plan_review') {
+            assert.equal(pkt.review_gate?.review_scope?.schema, 'tmux-teams.pre-dispatch-plan-review.v1')
+            assert.equal(pkt.review_gate?.review_scope?.stage, 'before_worker_dispatch')
+            assert.equal(pkt.review_gate?.party_type, 'plan_critique')
+          }
           if (kind === 'completion_review') {
-            const pkt = JSON.parse(readFileSync(packetPath, 'utf8'))
+            assert.equal(pkt.review_gate?.review_scope?.schema, 'tmux-teams.post-execution-completion-review.v1')
+            assert.equal(pkt.review_gate?.review_scope?.stage, 'after_execution')
+            assert.equal(pkt.review_gate?.party_type, 'code_review')
             observedPacketPrimary = pkt.primary
             const plan = createReviewPlan(pkt.primary, { policyMode: reviewGateMode, tier: reviewTier })
             assert.equal(plan.blocked, false)
@@ -966,6 +975,11 @@ test('review_gate passes actual AGY worker model as primaryCandidate so tiered p
       resolveReviewPrimaryModel({ wf: uniqEdgesWf, agents: customWf.agents, artifacts: [], nodeId: 'rg', kind: 'plan_review' }),
       customWf.agents.architect.model,
     )
+    assert.equal(inferReviewPartyType({ kind: 'plan_review', prompt: 'Add OAuth token auth' }), 'plan_critique')
+    assert.equal(inferReviewPartyType({ kind: 'completion_review', prompt: 'Fix symlink confinement and auth token' }), 'security_audit')
+    assert.equal(inferReviewPartyType({ kind: 'completion_review', prompt: 'Bump release version tag and CI migration' }), 'release_ops')
+    assert.equal(inferReviewPartyType({ kind: 'completion_review', prompt: 'Redesign dashboard modal CSS layout' }), 'ux_product')
+    assert.equal(inferReviewPartyType({ kind: 'completion_review', prompt: 'Refactor array helper' }), 'code_review')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
