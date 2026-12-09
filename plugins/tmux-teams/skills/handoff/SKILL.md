@@ -189,6 +189,13 @@ Paths only, no prose.
 
 ## Before you finish
 
+- Run the validator after every write, before you commit:
+  `node <plugin-root>/skills/handoff/scripts/validate.mjs HANDOFF.md`.
+  It checks the size budget, the READ THIS FIRST limits, the heading and
+  pointer forms, and that every pointer resolves. Exit 1 means the file does
+  not stand — rotate or fix, then run it again; do not commit on exit 1.
+  The checks below that it cannot make are still yours.
+
 - Re-read the file as if you had never seen this project. Every unexplained
   noun is a bug.
 - Check that every `file:line` still resolves — line numbers rot, and a wrong

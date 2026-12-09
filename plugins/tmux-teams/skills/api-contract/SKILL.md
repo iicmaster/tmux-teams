@@ -1,6 +1,6 @@
 ---
 name: api-contract
-description: สร้าง/ปรับ contract MD ของหนึ่ง endpoint, สกัด zone 1 จาก source (Laravel / CodeIgniter 3 auto-detect หรือ config), ร่าง zone 2, เตรียม approval payload (ผ่าน scripts/payload.mjs เท่านั้น) และตรวจ approval ผ่าน GitHub PR review (ค่าเริ่มต้น) หรือ advisor receipt ที่ commit ใน repo (opt-in) — Use when / ใช้เมื่อ ต้องการสกัด endpoint contracts, ร่าง Zone 2, ยืนยัน citation จาก source หรือสร้าง GitHub PR approval payload
+description: สร้าง/ปรับ contract MD ของหนึ่ง endpoint, สกัด zone 1 จาก source (Laravel / CodeIgniter 3 / Go gin auto-detect หรือ config), ร่าง zone 2, เตรียม approval payload (ผ่าน scripts/payload.mjs เท่านั้น) และตรวจ approval ผ่าน GitHub PR review (ค่าเริ่มต้น) หรือ advisor receipt ที่ commit ใน repo (opt-in) — Use when / ใช้เมื่อ ต้องการสกัด endpoint contracts, ร่าง Zone 2, ยืนยัน citation จาก source หรือสร้าง GitHub PR approval payload
 ---
 
 # api-contract — contract หนึ่ง endpoint
@@ -42,7 +42,7 @@ entries: []
 unresolved_candidates: []
 ```
 
-3. (ตัวเลือก) `docs/api/api-contract.config.json` เมื่อโครงสร้างไม่ตรง auto-detect ของ `lib/repo-config.mjs` (Laravel และ CodeIgniter 3 ทั้งที่ root `.` หรือโฟลเดอร์ย่อยระดับแรก รวมถึง AngularJS SPA callers ใน `frontend/app`, `admin/app`):
+3. (ตัวเลือก) `docs/api/api-contract.config.json` เมื่อโครงสร้างไม่ตรง auto-detect ของ `lib/repo-config.mjs` (Laravel, CodeIgniter 3 และ Go gin จาก `go.mod` ทั้งที่ root `.` หรือโฟลเดอร์ย่อยระดับแรก รวมถึง AngularJS SPA callers ใน `frontend/app`, `admin/app`):
 
 ```json
 {
@@ -76,6 +76,24 @@ approval:
 
 1. receipt `acp-session-receipt.v1` ของ `acp-companion.mjs` (คัดลอกทั้งไฟล์ทุก byte แล้ว commit)
 2. outbox ของ advisor ที่มีบรรทัด `REVIEWED_HEAD: <sha 40 หลัก>`, `VERDICT: APPROVE|ACCEPT`, `PAYLOAD_DIGEST: <payload_digest จาก scripts/payload.mjs>` อย่างละหนึ่งบรรทัด และบรรทัดสุดท้าย `TEAM_DONE <task_id ของ receipt>` — brief ของ advisor ต้องสั่งให้เขียน `PAYLOAD_DIGEST` นี้
+
+ตัวอย่าง **Advisor Certification Brief** ที่ใช้สั่ง advisor lane ให้สร้าง outbox ที่ผ่าน verifier (รัน `scripts/payload.mjs` เพื่อคำนวณ `PAYLOAD_DIGEST` และหาค่า `REVIEWED_HEAD` ก่อนส่ง brief):
+
+```text
+You are READ-ONLY. Review this API contract against the supplied evidence and source files.
+Do not edit any repository file; write your complete review only to your outbox.
+
+Context:
+- REVIEWED_HEAD: <40-char lowercase commit SHA>
+- PAYLOAD_DIGEST: sha256:<digest from scripts/payload.mjs>
+- Contract & source files: <inline contract MD + cited source excerpts>
+
+Required outbox tail (exact format, one per line):
+REVIEWED_HEAD: <40-char lowercase commit SHA>
+VERDICT: APPROVE   # or REQUEST_CHANGES if blocking issues remain
+PAYLOAD_DIGEST: sha256:<digest from scripts/payload.mjs>
+TEAM_DONE <task_id>
+```
 
 `approval_ref` ใน Certification/Evidence (ลำดับ key ตายตัว):
 
@@ -119,13 +137,14 @@ node <plugin-root>/skills/api-contract/scripts/verify-claim.mjs --repo <repo-roo
 ## โครงสร้างไฟล์
 
 ~~~text
-lib/repo-config.mjs       zero-config auto-detect (Laravel/CI3/SPA) + โหลด docs/api/api-contract.config.json + path/app_id guards
+lib/repo-config.mjs       zero-config auto-detect (Laravel/CI3/Go/SPA) + โหลด docs/api/api-contract.config.json + path/app_id guards
 lib/endpoint-id.mjs       endpoint_id = SHA-256 canonical [app_id,domain,endpoint]; <method-lower>--<hash>.md
 lib/canonical.mjs         canonical JSON + digest 6 ชนิด (source/test/bruno/meaning/evidence + policy_digest) + drift
 lib/contract-schema.mjs   frontmatter 16 keys + 18 body headings + splitZones + claim-ref สี่ ELI + Certification/Evidence parser + mini-YAML
 lib/md-io.mjs             atomic zone-1 regenerate (temp+rename, hash ก่อนแทนที่, parse fail คงไฟล์เดิม)
 lib/extract-laravel.mjs   Laravel: routes+providers/bootstrap/app.php+kernel+middleware+HEAD synthesis+composer projections+test binding
 lib/extract-ci3.mjs       CodeIgniter 3 convention routing: visibility-aware + default/remap/index-elision + load deps
+lib/extract-go.mjs        Go gin: <recv>.GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS/Any/Handle + Group ซ้อน + Use · `:id`→`{id}` · ข้าม `_test.go`/`vendor/`
 lib/spa-callers.mjs       AngularJS SPA call sites (factory + Upload.upload/$http) + internal/external แยกด้วย path เทียบ inventory
 lib/approval-github.mjs   verifier: authenticity/freshness/commit_id/separation of duties ผ่าน gh api (node_id ถาวร)
 lib/approval-advisor.mjs  verifier แบบ advisor receipt (opt-in): ความสอดคล้อง receipt/outbox ใน repo + SoD ด้วย seat
@@ -174,6 +193,18 @@ body headings (18 ตามลำดับ): `ELI5, ELI10, ELI15, Expert, Reques
 
 ## ขอบเขตที่รองรับใน v1
 
-- **Backend extractors:** Laravel (`routes/web.php`, `routes/api.php`, `RouteServiceProvider.php`, `bootstrap/app.php` `apiPrefix`) และ CodeIgniter 3 convention routing (`application/controllers`, visibility-aware) — stack อื่นจะ fail closed
+- **Backend extractors:** Laravel (`routes/web.php`, `routes/api.php`, `RouteServiceProvider.php`, `bootstrap/app.php` `apiPrefix`) CodeIgniter 3 convention routing (`application/controllers`, visibility-aware) และ Go gin (`go.mod`; stack `go`/`gin`; path/group/method ที่ไม่ใช่ literal, receiver แบบ chain, `.Group()` ไม่ผูกตัวแปร, `Match/Static*/NoRoute` = reason ไม่เดา; go.mod/app root ต้อง realpath อยู่ใน repo (`path_outside_repo`) และ require `github.com/gin-gonic/gin` (`go_framework_unsupported`); หยุด scan ที่ go.mod ซ้อน; ข้ามไฟล์ `_test.go` และชื่อขึ้นต้น `_`/`.`; registration ต้องอยู่ในตัวฟังก์ชันระดับบนสุดโดยตรง (`conditional_registration`) และ `Use` ใน block ซ้อน = `conditional_middleware`)
+
+  **Go name resolution = default-deny (grammar ปิด)** — ทุก identifier ที่ proof พึ่ง (receiver, ตัวแปร group, gin alias, ชื่อ factory, handler ident, range var) เชื่อได้ก็ต่อเมื่อ *ทุกการปรากฏ* ของ token ในฟังก์ชันที่ครอบ (รวม signature) อยู่ในรายการนี้เท่านั้น:
+  - binding — local ต้องมีพอดี 1 ตัว · ชื่อระดับ package/file (import alias, func ในแพ็กเกจ) ต้องมี 0 ตัว: B1 parameter/receiver · B2 `x := <RHS>` ต้นประโยคที่ depth 1 · B3 `for _, x := range <literal>` ที่ depth 1
+  - การอ่าน: R1 `x.Sel` · R2 `x(` · R3 argument (`(x`/`, x` ตามด้วย `,`/`)`) · R4 element/value ใน composite (`{x,` `K: x}`) · R5 `return x` · R6 `x {` (ชื่อชนิดใน composite `T{`/`&T{` หรือค่าก่อน block เช่น `if x {`)
+  - RHS ที่รับ: `<ginAlias>.New()`/`.Default()` (alias import gin) · factory `F()`/`pkg.F()` ใน module ที่มี `return v` ตัวเดียวที่ depth 1 · `<p>.Group("lit", mw...)`
+  - parameter = engine เมื่อ **ทุก** call site resolve receiver type ได้ (`T{}`/`&T{}`/`F()`→`*T`/`x :=`/range literal) และส่ง engine ที่ middleware ตรงกัน — resolve ไม่ได้แม้ call site เดียว = ไม่พิสูจน์
+  - รูปอื่นทั้งหมด (`x =`, `x, y :=`, `var`/`var (...)`, func literal param, named result, `&x`, `x++`, เทียบค่า ฯลฯ) = route `unresolved` (`receiver_origin_unproven` / `handler_binding_unproven`) โดย prefix ว่าง ไม่เดา
+  - ไฟล์ใดใน proof chain (declaration, call site, factory, handler) มี `//go:build`/`// +build`/ชื่อ `_GOOS`/`_GOARCH`/`import "C"` = `build_constrained`
+  - engine/group ที่ proof พึ่งถูกส่งเป็น argument (R3) ก่อน route = `receiver_escapes_to_call` (ไม่ไล่ middleware ข้ามฟังก์ชัน) — ยกเว้น call ของ registration func/method ที่ทุกตัวชื่อนั้นใน module ใช้ parameter นั้นโดยไม่ `Use` ไม่ส่งต่อเป็น argument และไม่อยู่นอก grammar; การหลุดผ่าน composite (R4) / `return` (R5) ยังไม่นับ
+  - `Use` บน engine (local, factory ข้ามไฟล์, parameter) = `middleware.global`; handler resolve แบบ qualified (`recv.Field.Method`, `pkg.Func` ใน module, `Func` ในแพ็กเกจ); symlink ภายในโฟลเดอร์ไม่ถูกอ่าน; `files` = ทุกไฟล์ในแพ็กเกจของ handler + go.mod/go.sum + ไฟล์ที่พิสูจน์ engine — ยังไม่ตาม import ข้ามแพ็กเกจ (service/repo แพ็กเกจอื่นแก้แล้ว source_digest ไม่เปลี่ยน); test binding ของ Go ยังไม่ derive
+
+  stack อื่นนอกจากนี้ fail closed
 - **Frontend SPA caller extractor:** AngularJS (`backendAPI`, `laravelAPI`, `$http`, `Upload.upload`) — SPA ที่ใช้ `fetch`/`axios` จะยังสกัดไม่พบใน v1
 - **Runtime:** เมื่อไม่ได้รัน runtime verification จริง คง `runtime_check: not_run` → `INVENTORY_UNRESOLVED`
