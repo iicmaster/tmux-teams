@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 
 import { runValidation, loadDefaultDeps, verifyArtifact, defaultGitOps, readPolicyFile, computeInputFilesDigest } from '../../plugins/tmux-teams/skills/api-wiki/scripts/validate.mjs';
 import { runRender, loadDefaultDeps as loadRealRenderDeps } from '../../plugins/tmux-teams/skills/api-wiki/scripts/render.mjs';
@@ -23,11 +24,12 @@ import {
   EVIDENCE_STATUS_CLASS,
   MEANING_STATUS_ORDER,
 } from '../../plugins/tmux-teams/skills/api-wiki/lib/render-page.mjs';
-import { renderZone1, buildStubBody, parseContract, parseCertification, renderYaml } from '../../plugins/tmux-teams/skills/api-contract/lib/contract-schema.mjs';
+import { renderZone1, buildStubBody, parseContract, parseCertification, renderYaml, parseYaml } from '../../plugins/tmux-teams/skills/api-contract/lib/contract-schema.mjs';
 import { meaningDigest, policyDigest } from '../../plugins/tmux-teams/skills/api-contract/lib/canonical.mjs';
 import { payloadDigest } from '../../plugins/tmux-teams/skills/api-contract/lib/approval-github.mjs';
 import { PAYLOAD_SCHEMA_VERSION } from '../../plugins/tmux-teams/skills/api-contract/scripts/payload.mjs';
 import { endpointId, contractRelPath } from '../../plugins/tmux-teams/skills/api-contract/lib/endpoint-id.mjs';
+import { fullReceipt } from '../api-contract/fixtures/advisor-receipt.mjs';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(TEST_DIR, '..', '..', 'plugins', 'tmux-teams', 'skills', 'api-wiki');
@@ -1687,4 +1689,204 @@ test('validate real-git: --trusted-policy-ref ปฏิเสธ policy ที�
   const badRep = await runValidation({ repoRoot: work, deps: await makeDeps(work), gitOps: defaultGitOps(work), trustedPolicyRef: 'main', mutate: false });
   assert.equal(badRep.valid, false);
   assert.ok(badRep.findings.some((f) => f.code === 'policy_untrusted_change'));
+});
+
+// ---- approval.source: advisor-receipt (opt-in) -------------------------------------
+
+const ADVISOR_POLICY_YML = `repository: {provider: github, full_name: o/r, node_id: R_test}
+signers:
+  zone2: []
+  zone3: []
+  same_operator_node_ids: []
+approval:
+  source: advisor-receipt
+  zone2_seats:
+    - "codex:gpt-6-luna[max]"
+  zone3_seats:
+    - "agy:gemini-4-carbon-high"
+`;
+
+function buildAdvisorBase(policyYml) {
+  const repo = makeRepo({
+    routes: [route('api', 'GET', '/')],
+    mappingEntries: [{ app_id: 'api', endpoint: 'GET /' }],
+    mds: [{ appId: 'api', endpoint: 'GET /' }],
+  });
+  fs.writeFileSync(path.join(repo, 'docs/api/contract-policy.yml'), policyYml);
+  return repo;
+}
+
+function buildAdvisorCase(policyYml) {
+  const repo = buildAdvisorBase(policyYml);
+  writeAdvisorEvidence(repo, policyYml, 'd'.repeat(40));
+  return repo;
+}
+
+// เขียน receipt + outbox + Certification ที่ผูก head (outbox ถูกเขียนหลัง commit ที่รีวิว)
+function writeAdvisorEvidence(repo, policyYml, head) {
+  const pDigest = policyDigest(parseYaml(policyYml));
+  const fm = fixtureFm('api', 'GET /');
+  const curMeaning = meaningDigest(parseContract(stubMd('api', 'GET /')).zone2Text);
+  const payload = zone2Payload(fm, { meaning_digest: curMeaning, certified_against: fm.source_digest, policy_digest: pDigest, reviewed_commit: head });
+  const pd = payloadDigest(payload);
+  const receipt = JSON.stringify(fullReceipt());
+  const outbox = `REVIEWED_HEAD: ${head}\nVERDICT: APPROVE\nPAYLOAD_DIGEST: ${pd}\nTEAM_DONE rev-1\n`;
+  fs.mkdirSync(path.join(repo, 'docs/api/reviews'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'docs/api/reviews/get-root.receipt.json'), receipt);
+  fs.writeFileSync(path.join(repo, 'docs/api/reviews/get-root.outbox.txt'), outbox);
+  const sha = (s) => `sha256:${crypto.createHash('sha256').update(s).digest('hex')}`;
+  const md = withCert(stubMd('api', 'GET /'), 'api', 'GET /', {
+    cert: {
+      reviewed_commit: head,
+      meaning_digest: curMeaning,
+      certified_against: fm.source_digest,
+      policy_digest: pDigest,
+      approval_ref: {
+        provider: 'advisor-receipt', seat: 'codex:gpt-6-luna[max]',
+        receipt_path: 'docs/api/reviews/get-root.receipt.json', receipt_sha256: sha(receipt),
+        outbox_path: 'docs/api/reviews/get-root.outbox.txt', outbox_sha256: sha(outbox),
+        payload_digest: pd,
+      },
+    },
+  });
+  fs.writeFileSync(path.join(repo, 'docs/api/contracts/api', 'get--' + endpointId({ app_id: 'api', domain: null, method: 'GET', path: '/' }) + '.md'), md);
+  return { receipt, outbox };
+}
+
+const gitIn = (repo, ...args) => {
+  const r = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim();
+};
+
+// repo จริง: commit แรก = ที่ advisor รีวิว แล้วหลักฐานตามมาทีหลัง
+function advisorGitRepo() {
+  const repo = buildAdvisorBase(ADVISOR_POLICY_YML);
+  gitIn(repo, 'init', '-q');
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'base');
+  return { repo, head: gitIn(repo, 'rev-parse', 'HEAD') };
+}
+
+const invalidDetails = (rep) => rep.findings.filter((f) => f.severity === 'invalid').map((f) => f.detail).join(' | ');
+
+test('validate advisor-receipt (a): receipt + outbox commit แล้วที่ HEAD → CERTIFIED โดยไม่เรียก GitHub', async () => {
+  const { repo, head } = advisorGitRepo();
+  writeAdvisorEvidence(repo, ADVISOR_POLICY_YML, head);
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'evidence');
+  const deps = await makeDeps(repo, { fetchReview: async () => { throw new Error('ต้องไม่เรียก GitHub'); } });
+  const rep = await validate(repo, { deps, gitOps: defaultGitOps(repo) });
+  assert.equal(rep.valid, true, JSON.stringify(rep.findings.filter((f) => f.severity === 'invalid')));
+  assert.equal(rep.endpoints[0].meaning.status, 'CERTIFIED');
+  assert.equal(rep.approval.source, 'advisor-receipt');
+});
+
+test('validate advisor-receipt (f): policy ไม่มี approval.source → github เดิม; ref แบบ advisor = INVALID_APPROVAL', async () => {
+  const repo = buildAdvisorCase(POLICY_YML);
+  const rep = await validate(repo, { deps: await makeDeps(repo, { fetchReview: reviewWith(null) }) });
+  assert.equal(rep.valid, false);
+  assert.equal('source' in rep.approval, false, 'โหมด github ไม่มี key approval.source ต้องไม่เพิ่ม field');
+  assert.ok(rep.findings.some((f) => f.code === 'invalid_approval' && f.detail.includes('policy ไม่ได้เปิด approval.source: advisor-receipt')), JSON.stringify(rep.findings));
+});
+
+test('validate advisor-receipt: approval.source ไม่รู้จัก = fail closed (policy_invalid)', async () => {
+  const repo = buildAdvisorCase(ADVISOR_POLICY_YML.replace('source: advisor-receipt', 'source: gitlab'));
+  const rep = await validate(repo, { deps: await makeDeps(repo) });
+  assert.equal(rep.valid, false);
+  assert.ok(rep.findings.some((f) => f.code === 'policy_invalid'));
+  assert.ok(rep.findings.some((f) => f.code === 'invalid_approval'));
+});
+
+test('validate advisor-receipt r1-4: approval.source null / ว่าง = policy_invalid (ไม่ถอยไป github)', async () => {
+  for (const v of ['null', '""', '~']) {
+    const repo = buildAdvisorCase(ADVISOR_POLICY_YML.replace('source: advisor-receipt', `source: ${v}`));
+    const rep = await validate(repo, { deps: await makeDeps(repo, { fetchReview: reviewWith(null) }) });
+    assert.equal(rep.valid, false, `source: ${v}`);
+    assert.ok(rep.findings.some((f) => f.code === 'policy_invalid'), `source: ${v} ${JSON.stringify(rep.findings)}`);
+  }
+});
+
+test('validate r1-5: policy ไม่มี approval.source → report.approval มี key ชุดเดียวกับ main (ไม่มี source)', async () => {
+  const repo = makeRepo({
+    routes: [route('api', 'GET', '/')],
+    mappingEntries: [{ app_id: 'api', endpoint: 'GET /' }],
+    mds: [{ appId: 'api', endpoint: 'GET /' }],
+  });
+  const rep = await validate(repo);
+  // ลำดับ key ของ main 8fdeee7
+  assert.deepEqual(Object.keys(rep.approval), ['verified_at', 'policy_digest', 'source_revision', 'working_tree_dirty', 'worktree_digest', 'source_inputs', 'byEndpoint']);
+  const adv = await validate(buildAdvisorCase(ADVISOR_POLICY_YML));
+  assert.equal(adv.approval.source, 'advisor-receipt');
+});
+
+// ---- regression จาก luna r3 (0394906): หลักฐานต้อง commit ที่ HEAD และ reviewed_commit ต้องมีจริง ----
+
+test('validate advisor-receipt r3: หลักฐาน untracked / staged ไม่ commit → INVALID_APPROVAL', async () => {
+  const { repo, head } = advisorGitRepo();
+  writeAdvisorEvidence(repo, ADVISOR_POLICY_YML, head);
+  const deps = await makeDeps(repo);
+  const untracked = await validate(repo, { deps, gitOps: defaultGitOps(repo) });
+  assert.equal(untracked.valid, false);
+  assert.match(invalidDetails(untracked), /ไม่ได้ commit ที่ HEAD/);
+  gitIn(repo, 'add', '-A');
+  const staged = await validate(repo, { deps, gitOps: defaultGitOps(repo) });
+  assert.equal(staged.valid, false);
+  assert.match(invalidDetails(staged), /ไม่ได้ commit ที่ HEAD/);
+});
+
+test('validate advisor-receipt r3: working tree ต่างจาก HEAD (dirty) → INVALID_APPROVAL แม้ไฟล์ใน working tree ตรง ref', async () => {
+  const { repo, head } = advisorGitRepo();
+  const { outbox } = writeAdvisorEvidence(repo, ADVISOR_POLICY_YML, head);
+  const outboxPath = path.join(repo, 'docs/api/reviews/get-root.outbox.txt');
+  fs.writeFileSync(outboxPath, outbox.replace('VERDICT: APPROVE', 'VERDICT: REQUEST_CHANGES'));
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'evidence (committed version differs)');
+  fs.writeFileSync(outboxPath, outbox);
+  const rep = await validate(repo, { deps: await makeDeps(repo), gitOps: defaultGitOps(repo) });
+  assert.equal(rep.valid, false);
+  assert.match(invalidDetails(rep), /ต่างจากที่ commit ที่ HEAD/);
+});
+
+test('validate advisor-receipt r3: reviewed_commit ไม่มีอยู่จริงใน repo → INVALID_APPROVAL', async () => {
+  const { repo } = advisorGitRepo();
+  writeAdvisorEvidence(repo, ADVISOR_POLICY_YML, 'e'.repeat(40));
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'evidence');
+  const rep = await validate(repo, { deps: await makeDeps(repo), gitOps: defaultGitOps(repo) });
+  assert.equal(rep.valid, false);
+  assert.match(invalidDetails(rep), /reviewed_commit e{40} ไม่มีอยู่จริงใน repo/);
+});
+
+test('validate advisor-receipt r4: เปลี่ยน filemode (unstaged หรือ staged chmod +x) โดย bytes เหมือน HEAD → INVALID_APPROVAL', async () => {
+  const { repo, head } = advisorGitRepo();
+  gitIn(repo, 'config', 'core.filemode', 'true');
+  writeAdvisorEvidence(repo, ADVISOR_POLICY_YML, head);
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'evidence');
+  const receiptPath = path.join(repo, 'docs/api/reviews/get-root.receipt.json');
+  fs.chmodSync(receiptPath, 0o755);
+  const unstaged = await validate(repo, { deps: await makeDeps(repo), gitOps: defaultGitOps(repo) });
+  assert.equal(unstaged.valid, false);
+  assert.match(invalidDetails(unstaged), /ไม่สะอาดเมื่อเทียบกับ HEAD/);
+  gitIn(repo, 'add', 'docs/api/reviews/get-root.receipt.json');
+  const staged = await validate(repo, { deps: await makeDeps(repo), gitOps: defaultGitOps(repo) });
+  assert.equal(staged.valid, false);
+  assert.match(invalidDetails(staged), /ไม่สะอาดเมื่อเทียบกับ HEAD/);
+});
+
+test('validate advisor-receipt r4: custom gitOps ไม่มี isFileCleanAtHead → APPROVAL_UNVERIFIED (ไม่ CERTIFIED แม้ไฟล์ตรง HEAD)', async () => {
+  const { repo, head } = advisorGitRepo();
+  gitIn(repo, 'config', 'core.filemode', 'true');
+  writeAdvisorEvidence(repo, ADVISOR_POLICY_YML, head);
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'evidence');
+  fs.chmodSync(path.join(repo, 'docs/api/reviews/get-root.receipt.json'), 0o755);
+  const partialGitOps = { ...defaultGitOps(repo) };
+  delete partialGitOps.isFileCleanAtHead;
+  const rep = await validate(repo, { deps: await makeDeps(repo), gitOps: partialGitOps });
+  assert.equal(rep.endpoints[0].meaning.status, 'UNVERIFIED');
+  const epApproval = Object.values(rep.approval.byEndpoint)[0];
+  assert.equal(epApproval.meaning.state, 'approval_unverified');
+  assert.match(epApproval.meaning.reason, /ไม่มี git สำหรับตรวจหลักฐาน advisor-receipt/);
 });

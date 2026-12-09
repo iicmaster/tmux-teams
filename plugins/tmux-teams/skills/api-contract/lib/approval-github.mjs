@@ -112,7 +112,11 @@ export async function verifyZoneApproval({
   }
 
   if (reasons.length > 0) return { status: 'INVALID_APPROVAL', reasons, verified: false };
+  return signedFreshness(zone, expected, currentDigests);
+}
 
+/** freshness หลังผ่าน authenticity — ใช้ร่วมกับ approval-advisor.mjs */
+export function signedFreshness(zone, expected, currentDigests) {
   // freshness — digest เปลี่ยนตามธรรมชาติ = STALE ของโซน ไม่ใช่ INVALID (มติ verifier สองขั้น)
   const hasCurrentPolicy = currentDigests != null && Object.prototype.hasOwnProperty.call(currentDigests, 'policy_digest');
   const signedDigests = {
