@@ -1321,6 +1321,7 @@ export function writeDashboardSnapshot(projectRoot) {
 
 export function startDashboardServer(projectRoot, { port = 0, host = '127.0.0.1', stateFile = null } = {}) {
   const repo = resolve(projectRoot)
+  const targetStateFile = stateFile ? resolve(repo, stateFile) : null
   const server = createServer((req, res) => {
     const hostHeader = String(req.headers?.host ?? '').trim().toLowerCase()
     if (!/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/.test(hostHeader)) {
@@ -1351,27 +1352,38 @@ export function startDashboardServer(projectRoot, { port = 0, host = '127.0.0.1'
   })
 
   return new Promise((resolvePromise, rejectPromise) => {
+    if (targetStateFile) {
+      try {
+        assertConfinedWritePath(repo, targetStateFile)
+      } catch (err) {
+        rejectPromise(err)
+        return
+      }
+    }
     server.once('error', rejectPromise)
     server.listen(port, host, () => {
       server.removeListener('error', rejectPromise)
       const addr = server.address()
       const boundPort = typeof addr === 'object' && addr ? addr.port : port
       const url = `http://${host}:${boundPort}/`
-      if (stateFile) {
-        const relState = relative(repo, resolve(repo, stateFile))
-        const confined = relState && !relState.startsWith('..') && !isAbsolute(relState)
-        if (confined) assertConfinedWritePath(repo, stateFile)
-        mkdirSync(dirname(stateFile), { recursive: true })
-        if (confined) assertConfinedWritePath(repo, stateFile)
-        writeFileSync(stateFile, JSON.stringify({
-          schema: `${DASHBOARD_SCHEMA}.server`,
-          pid: process.pid,
-          port: boundPort,
-          host,
-          url,
-          project_root: repo,
-          started_at: new Date().toISOString(),
-        }, null, 2), 'utf8')
+      if (targetStateFile) {
+        try {
+          assertConfinedWritePath(repo, targetStateFile)
+          mkdirSync(dirname(targetStateFile), { recursive: true })
+          assertConfinedWritePath(repo, targetStateFile)
+          writeFileSync(targetStateFile, JSON.stringify({
+            schema: `${DASHBOARD_SCHEMA}.server`,
+            pid: process.pid,
+            port: boundPort,
+            host,
+            url,
+            project_root: repo,
+            started_at: new Date().toISOString(),
+          }, null, 2), 'utf8')
+        } catch (err) {
+          server.close(() => rejectPromise(err))
+          return
+        }
       }
       resolvePromise({
         server,
@@ -1379,11 +1391,11 @@ export function startDashboardServer(projectRoot, { port = 0, host = '127.0.0.1'
         url,
         close: () => new Promise((closeResolve) => {
           server.close(() => {
-            if (stateFile && existsSync(stateFile)) {
+            if (targetStateFile && existsSync(targetStateFile)) {
               try {
-                const cur = JSON.parse(readFileSync(stateFile, 'utf8'))
+                const cur = JSON.parse(readFileSync(targetStateFile, 'utf8'))
                 if (cur?.pid === process.pid && cur?.port === boundPort) {
-                  unlinkSync(stateFile)
+                  unlinkSync(targetStateFile)
                 }
               } catch {}
             }

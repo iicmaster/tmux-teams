@@ -193,11 +193,12 @@ test('generateDefaultWorkflow writes valid workflow.json, probes lanes without s
     assert.match(strictRes.reviewGateHint, /REVIEW_GATE_MODE=opencode-free/)
     assert.equal(readFileSync(legacyGraph, 'utf8'), '{"legacy":"team-mode"}\n')
 
-    // Default tiered mode with opencode available -> ready without blocking needsConfig
+    // Default tiered mode with opencode available + explicit verifyCommand -> ready without blocking needsConfig
     const tieredRes = generateDefaultWorkflow({
       projectRoot: repo,
       dryRun: false,
       force: true,
+      verifyCommand: ['npm', 'test'],
       probeLanes: () => ({
         lanes: [
           { lane: 'agy', available: false },
@@ -210,6 +211,18 @@ test('generateDefaultWorkflow writes valid workflow.json, probes lanes without s
     assert.equal(tieredRes.ok, true)
     assert.equal(tieredRes.needsConfig, false)
     assert.match(tieredRes.reviewGateHint, /Tiered default active/)
+
+    // Unconfigured verify.command (no package.json test script and no --verify-command) sets needsConfig and fails closed (exit 2)
+    const unconfRes = generateDefaultWorkflow({
+      projectRoot: repo,
+      dryRun: true,
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+    })
+    assert.equal(unconfRes.needsConfig, true)
+    const verifyCmd = unconfRes.workflow.workflows['party-auto'].nodes.verify.command
+    const verifyExec = spawnSync(verifyCmd[0], verifyCmd.slice(1), { encoding: 'utf8' })
+    assert.equal(verifyExec.status, 2)
+    assert.match(verifyExec.stderr, /verify\.command is unconfigured/)
 
     const parsedWf = JSON.parse(readFileSync(join(repo, '.tmux-teams', 'workflow.json'), 'utf8'))
     assert.equal(validateAgentWorkflow(parsedWf).ok, true)
@@ -351,5 +364,44 @@ test('tmux-teams-setup auto-launches dashboard on apply and honors --no-open / -
       launchDashboard: stubLaunch,
     }), 0)
     assert.equal(calls.length, 2)
+  })
+})
+
+test('Round 5 safety: --force refuses symlinked workflow.json.bak and global scope walks ancestor symlinks', () => {
+  withTempDir('subgen-r5-', (root) => {
+    const repo = join(root, 'repo')
+    mkdirSync(join(repo, '.tmux-teams'), { recursive: true })
+    writeFileSync(join(repo, '.tmux-teams', 'workflow.json'), '{"old":true}\n', 'utf8')
+    const outsideVictim = join(root, 'outside-victim.bak')
+    symlinkSync(outsideVictim, join(repo, '.tmux-teams', 'workflow.json.bak'))
+
+    assert.throws(
+      () => generateDefaultWorkflow({
+        projectRoot: repo,
+        dryRun: false,
+        force: true,
+        verifyCommand: ['npm', 'test'],
+        probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+      }),
+      /symlink/,
+    )
+    assert.equal(existsSync(outsideVictim), false)
+
+    // Global scope detects symlink in earlier ancestor (e.g. ~/.claude)
+    const fakeHome = join(root, 'home')
+    const outsideGlobal = join(root, 'outside-global')
+    mkdirSync(fakeHome, { recursive: true })
+    mkdirSync(outsideGlobal, { recursive: true })
+    symlinkSync(outsideGlobal, join(fakeHome, '.claude'))
+    const globalRes = generateSubagents({
+      projectRoot: repo,
+      scope: 'global',
+      roster: 'core',
+      harnesses: ['claude'],
+      dryRun: false,
+      env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome },
+    })
+    assert.equal(globalRes.actions.every((a) => a.action === 'skip_symlink'), true)
+    assert.equal(existsSync(join(outsideGlobal, 'agents')), false)
   })
 })

@@ -5,7 +5,8 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync,
+  closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync,
+  readFileSync, writeFileSync, writeSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, parse, resolve, sep } from 'node:path'
@@ -379,7 +380,9 @@ export function generateSubagents({
       const rendered = renderAgentForHarness(agent, harness, { templateVersion })
       let action = 'create'
 
-      const symlinkAt = hasSymlinkInChain(targetPath, projectRoot)
+      const homeBase = resolve(env?.HOME || env?.USERPROFILE || homedir())
+      const chainRoot = scope === 'global' ? homeBase : projectRoot
+      const symlinkAt = hasSymlinkInChain(targetPath, chainRoot)
       if (symlinkAt) {
         actions.push({ harness, agent: agent.id, path: targetPath, action: 'skip_symlink', symlink: symlinkAt })
         continue
@@ -439,9 +442,13 @@ function detectVerifyCommand(projectRoot, explicitCommand) {
     // No readable package.json
   }
   return {
-    command: ['node', '--test'],
+    command: [
+      'node',
+      '-e',
+      'console.error("verify.command is unconfigured — set verify.command in .tmux-teams/workflow.json or pass --verify-command"); process.exit(2)',
+    ],
     detected: false,
-    note: 'verify.command defaulted to `node --test`; confirm or customize verify.command in .tmux-teams/workflow.json for your project.',
+    note: 'No project test command detected; verify.command fails closed (exit 2) and needsConfig=true until you pass --verify-command or set verify.command in .tmux-teams/workflow.json.',
   }
 }
 
@@ -543,6 +550,7 @@ export function generateDefaultWorkflow({
   }
 
   const detectedVerify = detectVerifyCommand(projectRoot, verifyCommand)
+  if (!detectedVerify.detected) needsConfig = true
   if (detectedVerify.note) notes.push(detectedVerify.note)
 
   const projectId = basename(resolve(projectRoot)).replace(/[^A-Za-z0-9_.:-]/g, '_') || 'project'
@@ -554,21 +562,74 @@ export function generateDefaultWorkflow({
 
   let action = 'create'
   let backupPath = null
-  if (lstatSafe(workflowPath)) {
+  const wfSymlink = hasSymlinkInChain(workflowPath, projectRoot)
+  if (wfSymlink) {
+    throw new Error(`refusing workflow write through symlink: ${wfSymlink}`)
+  }
+  const existingWfStat = lstatSafe(workflowPath)
+  if (existingWfStat) {
+    if (!existingWfStat.isFile()) {
+      throw new Error(`refusing workflow overwrite on non-regular file: ${workflowPath}`)
+    }
     if (!force) {
       action = 'skip_existing'
     } else {
       action = 'overwrite_forced'
       backupPath = `${workflowPath}.bak`
+      const bakSymlink = hasSymlinkInChain(backupPath, projectRoot)
+      if (bakSymlink) {
+        throw new Error(`refusing workflow backup through symlink: ${bakSymlink}`)
+      }
+      const existingBakStat = lstatSafe(backupPath)
+      if (existingBakStat && !existingBakStat.isFile()) {
+        throw new Error(`refusing workflow backup to non-regular file: ${backupPath}`)
+      }
     }
   }
 
   if (!dryRun && (action === 'create' || action === 'overwrite_forced')) {
     mkdirSync(dir, { recursive: true })
-    if (backupPath && lstatSafe(workflowPath)) {
-      copyFileSync(workflowPath, backupPath)
+    if (backupPath && existingWfStat) {
+      const bakSymlinkPost = hasSymlinkInChain(backupPath, projectRoot)
+      if (bakSymlinkPost) {
+        throw new Error(`refusing workflow backup through symlink: ${bakSymlinkPost}`)
+      }
+      const postBakStat = lstatSafe(backupPath)
+      if (postBakStat && !postBakStat.isFile()) {
+        throw new Error(`refusing workflow backup to non-regular file: ${backupPath}`)
+      }
+      let srcFd = null
+      let dstFd = null
+      try {
+        srcFd = openSync(workflowPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0))
+        const buf = readFileSync(srcFd)
+        dstFd = openSync(
+          backupPath,
+          fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW || 0),
+          0o600,
+        )
+        writeSync(dstFd, buf, 0, buf.length)
+      } finally {
+        if (srcFd !== null) try { closeSync(srcFd) } catch {}
+        if (dstFd !== null) try { closeSync(dstFd) } catch {}
+      }
     }
-    writeFileSync(workflowPath, `${JSON.stringify(workflowObj, null, 2)}\n`, 'utf8')
+    const wfSymlinkPost = hasSymlinkInChain(workflowPath, projectRoot)
+    if (wfSymlinkPost) {
+      throw new Error(`refusing workflow write through symlink: ${wfSymlinkPost}`)
+    }
+    let wfFd = null
+    try {
+      const payload = Buffer.from(`${JSON.stringify(workflowObj, null, 2)}\n`, 'utf8')
+      wfFd = openSync(
+        workflowPath,
+        fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW || 0),
+        0o644,
+      )
+      writeSync(wfFd, payload, 0, payload.length)
+    } finally {
+      if (wfFd !== null) try { closeSync(wfFd) } catch {}
+    }
   }
 
   return {

@@ -522,16 +522,25 @@ test('ensureDashboard rejects non-loopback SSRF URLs and stopDashboard refuses u
       assert.equal(existsSync(statePath), true, 'live PID state file must be preserved when health probe fails')
       rmSync(statePath, { force: true })
 
-      // Symlink confinement on writeDashboardSnapshot
-      const outsideHtml = join(mkdtempSync(join(tmpdir(), 'dash-sym-out-')), 'escape.html')
+      // Symlink confinement on writeDashboardSnapshot & external stateFile confinement on startDashboardServer
+      const outsideDir = mkdtempSync(join(tmpdir(), 'dash-sym-out-'))
+      const outsideHtml = join(outsideDir, 'escape.html')
+      const outsideState = join(outsideDir, 'nested', 'escape-state.json')
       try {
         rmSync(join(repo, '.tmux-teams', DASHBOARD_HTML_FILE), { force: true })
         symlinkSync(outsideHtml, join(repo, '.tmux-teams', DASHBOARD_HTML_FILE))
         assert.throws(() => writeDashboardSnapshot(repo), /symlink/)
         assert.equal(existsSync(outsideHtml), false)
         rmSync(join(repo, '.tmux-teams', DASHBOARD_HTML_FILE), { force: true })
+
+        await assert.rejects(
+          () => startDashboardServer(repo, { stateFile: outsideState }),
+          /outside project root/,
+        )
+        assert.equal(existsSync(outsideState), false)
+        assert.equal(existsSync(join(outsideDir, 'nested')), false)
       } finally {
-        rmSync(join(outsideHtml, '..'), { recursive: true, force: true })
+        rmSync(outsideDir, { recursive: true, force: true })
       }
     } finally {
       await new Promise((r) => dummySrv.close(r))
