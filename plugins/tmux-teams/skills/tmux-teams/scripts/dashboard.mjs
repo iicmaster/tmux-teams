@@ -1197,6 +1197,7 @@ a.nav-link:hover{text-decoration:underline}
     const tabBtn = document.getElementById('open-project-tab-btn');
     const projects = Array.isArray(state.projects) ? state.projects : [];
     const currentKey = state.project_key || activeProjectKey || '';
+    const isHttpProto = location.protocol === 'http:' || location.protocol === 'https:';
     if (switcher) {
       const idCounts = {};
       for (const p of projects) {
@@ -1210,10 +1211,13 @@ a.nav-link:hover{text-decoration:underline}
         return '<option value="' + esc(p.project_key) + '">' + esc(name + suffix + liveTag) + '</option>';
       }).join('');
       if (currentKey) switcher.value = currentKey;
-      switcher.disabled = projects.length <= 1;
+      switcher.disabled = !isHttpProto || projects.length <= 1;
+      switcher.title = (!isHttpProto && projects.length > 1)
+        ? 'Static snapshot: run dashboard.mjs open to switch projects live'
+        : 'Switch project board';
     }
     if (tabBtn) {
-      const canOpen = (location.protocol === 'http:' || location.protocol === 'https:') && Boolean(currentKey);
+      const canOpen = isHttpProto && Boolean(currentKey);
       tabBtn.style.display = canOpen ? '' : 'none';
       if (canOpen) tabBtn.href = '/?project=' + encodeURIComponent(currentKey);
     }
@@ -1555,11 +1559,12 @@ a.nav-link:hover{text-decoration:underline}
   const switcherEl = document.getElementById('project-switcher');
   if (switcherEl) {
     switcherEl.addEventListener('change', () => {
+      if (!isHttp) return;
       const chosen = switcherEl.value;
       if (!chosen) return;
       activeProjectKey = chosen;
       closeDiagramModal();
-      if (isHttp && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+      if (typeof history !== 'undefined' && typeof history.replaceState === 'function') {
         history.replaceState(null, '', '/?project=' + encodeURIComponent(chosen));
       }
       refresh();

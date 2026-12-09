@@ -948,6 +948,8 @@ test('concurrent registerDashboardProject processes do not lose entries and clie
     })
     assert.match(dummyHtml, /const shellQuote = \(v\) =>/)
     assert.doesNotMatch(dummyHtml, /esc\(JSON\.stringify\(r\.worktree_root\)\)/)
+    assert.match(dummyHtml, /switcher\.disabled = !isHttpProto \|\| projects\.length <= 1;/)
+    assert.match(dummyHtml, /switcherEl\.addEventListener\('change', \(\) => \{\s*if \(!isHttp\) return;/)
   } finally {
     rmSync(rootParent, { recursive: true, force: true })
   }
