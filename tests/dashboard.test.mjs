@@ -5,10 +5,10 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 import {
   DASHBOARD_HTML_FILE,
@@ -863,7 +863,7 @@ test('ensureDashboard on linked git worktree reuses main project board instead o
 
 test('concurrent registerDashboardProject processes do not lose entries and client shellQuote isolates metacharacters', async () => {
   const rootParent = mkdtempSync(join(tmpdir(), 'dash-reg-conc-'))
-  const registryPath = join(rootParent, 'registry.json')
+  const registryPath = join(rootParent, '.tmux-teams', 'registry.json')
   const projRoots = [0, 1, 2, 3].map((i) => {
     const p = join(rootParent, `proj-${i}`)
     mkdirSync(p, { recursive: true })
@@ -906,6 +906,10 @@ test('concurrent registerDashboardProject processes do not lose entries and clie
     }
     assert.equal(existsSync(`${registryPath}.lock`), false)
     assert.equal(existsSync(`${registryPath}.lock.reclaim`), false)
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(registryPath).mode & 0o777, 0o600)
+      assert.equal(statSync(dirname(registryPath)).mode & 0o777, 0o700)
+    }
 
     // Verify rendered client script shell-quotes worktree paths cleanly without backticks
     const dummyHtml = renderDashboardHtml({

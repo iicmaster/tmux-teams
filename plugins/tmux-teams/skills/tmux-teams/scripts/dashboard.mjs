@@ -8,7 +8,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import {
-  closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync,
+  chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync,
   readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
@@ -418,8 +418,11 @@ export function registerDashboardProject(projectRoot, meta = {}, { registryPath,
     try {
       if (lstatSync(parent).isSymbolicLink()) return null
     } catch {}
-    mkdirSync(parent, { recursive: true })
+    mkdirSync(parent, { recursive: true, mode: 0o700 })
     if (lstatSync(parent).isSymbolicLink()) return null
+    try {
+      chmodSync(parent, 0o700)
+    } catch {}
     try {
       if (lstatSync(target).isSymbolicLink()) return null
     } catch {}
@@ -453,8 +456,22 @@ export function registerDashboardProject(projectRoot, meta = {}, { registryPath,
       },
     }
     const tmp = `${target}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`
-    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
-    renameSync(tmp, target)
+    const tmpFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0)
+    const payload = Buffer.from(`${JSON.stringify(next, null, 2)}\n`, 'utf8')
+    let tmpFd = null
+    try {
+      tmpFd = openSync(tmp, tmpFlags, 0o600)
+      writeSync(tmpFd, payload, 0, payload.length)
+      closeSync(tmpFd)
+      tmpFd = null
+      try {
+        chmodSync(tmp, 0o600)
+      } catch {}
+      renameSync(tmp, target)
+    } finally {
+      if (tmpFd !== null) try { closeSync(tmpFd) } catch {}
+      try { if (existsSync(tmp)) unlinkSync(tmp) } catch {}
+    }
     return entry
   } catch {
     return null
