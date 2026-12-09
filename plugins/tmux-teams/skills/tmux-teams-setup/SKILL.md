@@ -1,6 +1,6 @@
 ---
 name: tmux-teams-setup
-description: "Check and bootstrap the free prerequisites for tmux-teams — bmad-method@6.12.4, OpenCode v2 (@opencode/cli@2.3.2 with 11 free models including 3+ verified models for zero-cost party-auto review), bmad-party-mode, uv / python3 >= 3.11, and local plugin cache status. Use when setting up a fresh machine, missing bmad or opencode, updating tmux-teams caches, or when user says setup tmux-teams, install bmad, install opencode, ติดตั้ง bmad, ติดตั้ง opencode, อัพเดท plugin."
+description: "Check and bootstrap the free prerequisites for tmux-teams — bmad-method@7.2.1, OpenCode v2 (@opencode/cli@2.3.2 with 11 free models including 3+ verified models for zero-cost party-auto review), bmad-party-mode, uv / python3 >= 3.11, and local plugin cache status. Use when setting up a fresh machine, missing bmad or opencode, updating tmux-teams caches, or when user says setup tmux-teams, install bmad, install opencode, ติดตั้ง bmad, ติดตั้ง opencode, อัพเดท plugin."
 ---
 
 # tmux-teams Setup
@@ -32,7 +32,7 @@ node <skill-root>/scripts/tmux-teams-setup.mjs check --project-root <repo> --jso
 #    which may perform npm's own housekeeping in the user's npm cache/log directory)
 node <skill-root>/scripts/tmux-teams-setup.mjs install --dry-run --project-root <repo>
 
-# 3. Execute pinned bootstrap (`bmad-method@6.12.4` + `@opencode/cli@2.3.2` cache warm
+# 3. Execute pinned bootstrap (`bmad-method@7.2.1` + `@opencode/cli@2.3.2` cache warm
 #    + copies global bmad-party-mode only from a fresh `install-bmad` run or with
 #      explicit `--allow-project-party` opt-in when ~/.claude/skills/bmad-party-mode is absent)
 node <skill-root>/scripts/tmux-teams-setup.mjs install --yes --project-root <repo>
@@ -47,10 +47,12 @@ node <skill-root>/scripts/tmux-teams-setup.mjs install --yes --with-profile --pr
 node <skill-root>/scripts/tmux-teams-setup.mjs plugin-status --json
 
 # 5. Generate BMAD subagents (Persona + Skills & Scripts across claude, zcode, codex, opencode, agy)
+#    + install pinned bmad-method@7.2.1 when `_bmad` is absent (pass `--skip-bmad` to skip)
 #    + default workflow.json + auto-open Live Dashboard (on --yes)
 #    Default: --scope project --roster core --harness auto --dry-run
 node <skill-root>/scripts/tmux-teams-setup.mjs bootstrap --project-root <repo>
 node <skill-root>/scripts/tmux-teams-setup.mjs bootstrap --yes --project-root <repo>
+node <skill-root>/scripts/tmux-teams-setup.mjs bootstrap --yes --skip-bmad --project-root <repo>
 node <skill-root>/scripts/tmux-teams-setup.mjs bootstrap --yes --no-open --project-root <repo>
 node <skill-root>/scripts/tmux-teams-setup.mjs bootstrap --yes --no-dashboard --project-root <repo>
 node <skill-root>/scripts/tmux-teams-setup.mjs setup-agents --yes --scope project --roster core --harness auto --project-root <repo>
@@ -92,7 +94,8 @@ and labels `singleProviderQuorum: true` on the gate report. Note that
   `0600`, replacing an existing regular profile file at the output path while
   refusing symlinks and directories along the path.
 - **No `curl | bash` automation**: `install` runs only npm-pinned packages via
-  `npx -y bmad-method@6.12.4` and `npx -y @opencode/cli@2.3.2`.
+  `npx -y bmad-method@7.2.1` and `npx -y @opencode/cli@2.3.2`. `bootstrap --yes`
+  likewise installs `bmad-method@7.2.1` when `_bmad` is absent unless `--skip-bmad` is passed.
 - **Python runtime for `bmad-party-mode`**: `<plugin-root>/skills/tmux-teams/scripts/advisor-party.mjs`
   prefers `uv` and automatically falls back to `python3 >= 3.11` with secret
   environment variables scrubbed if `uv` is absent. Install `uv` manually via

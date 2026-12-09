@@ -25,7 +25,7 @@ import { generateDefaultWorkflow, generateSubagents } from './subagent-generator
 
 const DASHBOARD_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'tmux-teams', 'scripts', 'dashboard.mjs')
 
-export const BMAD_METHOD_SPEC = 'bmad-method@6.12.4'
+export const BMAD_METHOD_SPEC = 'bmad-method@7.2.1'
 export const OPENCODE_SPEC = OPENCODE_PACKAGE_SPEC
 export const OPENCODE_VERSION = OPENCODE_RESOLVED_VERSION
 export const OPENCODE_AUTH_DISPLAY_PATH = '~/.local/share/opencode/auth.json'
@@ -1033,6 +1033,7 @@ function parseCliArgs(argv) {
     roster: 'core',
     harness: 'auto',
     force: false,
+    skipBmad: false,
     noDashboard: false,
     noOpen: false,
     reviewGateMode: null,
@@ -1048,6 +1049,7 @@ function parseCliArgs(argv) {
     else if (token === '--with-profile') opts.withProfile = true
     else if (token === '--allow-project-party') opts.allowProjectParty = true
     else if (token === '--force') opts.force = true
+    else if (token === '--skip-bmad') opts.skipBmad = true
     else if (token === '--no-dashboard') opts.noDashboard = true
     else if (token === '--no-open') opts.noOpen = true
     else if (token === '--project-root' || token === '--profile-out' || token === '--scope' || token === '--roster' || token === '--harness' || token === '--review-gate-mode' || token === '--verify-command') {
@@ -1119,15 +1121,17 @@ export function main(argv, {
   env = process.env,
   out = console.log,
   err = console.error,
-  run = spawnSync,
+  run: rawRun,
   copyDir = cpSync,
   inspectCache = inspectOpencodeCache,
   probeLanes = null,
   launchDashboard = defaultLaunchDashboard,
   pluginRoot = PLUGIN_ROOT,
 } = {}) {
+  const injectedRun = typeof rawRun === 'function'
+  const run = injectedRun ? rawRun : spawnSync
   const parsed = parseCliArgs(argv)
-  const usage = 'usage: node tmux-teams-setup.mjs [check|install|plugin-status|setup-agents|setup-workflow|bootstrap] [--json] [--dry-run] [--yes] [--with-profile] [--scope project|global] [--roster core|full] [--harness auto|claude,zcode,codex,opencode,agy] [--force] [--no-dashboard] [--no-open] [--project-root <dir>]'
+  const usage = 'usage: node tmux-teams-setup.mjs [check|install|plugin-status|setup-agents|setup-workflow|bootstrap] [--json] [--dry-run] [--yes] [--with-profile] [--skip-bmad] [--scope project|global] [--roster core|full] [--harness auto|claude,zcode,codex,opencode,agy] [--force] [--no-dashboard] [--no-open] [--project-root <dir>]'
   if (parsed.error) {
     err(parsed.error)
     err(usage)
@@ -1259,6 +1263,41 @@ export function main(argv, {
         allowProjectParty: parsed.allowProjectParty,
         verifyBinary: false,
       })
+      const fullPlan = parsed.skipBmad
+        ? { ok: true, steps: [] }
+        : planInstall(report, {
+          projectRoot: parsed.projectRoot,
+          env,
+          allowProjectParty: parsed.allowProjectParty,
+          pluginRoot,
+        })
+      const bmadSteps = (fullPlan.steps || []).filter((s) => s.id === 'install-bmad' || s.id === 'copy-global-bmad-party')
+      let bmad = {
+        ok: true,
+        skipped: parsed.skipBmad,
+        dryRun,
+        spec: BMAD_METHOD_SPEC,
+        planned: bmadSteps.map((s) => s.id),
+        applied: [],
+      }
+      if (!parsed.skipBmad && bmadSteps.length > 0 && !dryRun) {
+        const suppressedInTest = Boolean(env.NODE_TEST_CONTEXT) && !injectedRun && env.TMUX_TEAMS_ALLOW_TEST_BMAD !== '1'
+        if (!suppressedInTest) {
+          const bmadRes = runInstall(
+            { ...fullPlan, steps: bmadSteps },
+            { dryRun: false, yes: true, env, run, copyDir, inspectCache, pluginRoot },
+          )
+          const bmadOk = Boolean(bmadRes.ok || (!bmadRes.failedStep && bmadRes.report?.bmad?.ready))
+          bmad = { ...bmadRes, ok: bmadOk, spec: BMAD_METHOD_SPEC, planned: bmadSteps.map((s) => s.id) }
+          if (!bmadOk) {
+            out(parsed.json ? JSON.stringify({ ok: false, dryRun, check: report, bmad }, null, 2) : `bootstrap bmad FAILED (code: ${bmadRes.code}${bmadRes.failedStep ? `, step: ${bmadRes.failedStep}` : ''})`)
+            return 2
+          }
+        } else {
+          bmad.skipped = true
+          bmad.reason = 'node_test_suppressed'
+        }
+      }
       const agents = generateSubagents({
         projectRoot: parsed.projectRoot,
         scope: parsed.scope,
@@ -1278,9 +1317,10 @@ export function main(argv, {
         env,
       })
       const dashboard = maybeLaunch()
-      const bundle = { ok: true, dryRun, check: report, agents, workflow, ...(dashboard ? { dashboard } : {}) }
+      const bundle = { ok: true, dryRun, check: report, bmad, agents, workflow, ...(dashboard ? { dashboard } : {}) }
       out(parsed.json ? JSON.stringify(bundle, null, 2) : [
         `tmux-teams-setup bootstrap (${dryRun ? 'dry-run' : 'applied'})`,
+        `  bmad      : ${bmad.skipped ? 'skipped' : `${bmad.spec} planned=[${bmad.planned.join(', ')}] applied=[${bmad.applied.join(', ')}]`}`,
         `  harnesses : ${agents.harnesses.join(', ')} (${agents.actions.length} agent files)`,
         `  workflow  : ${workflow.action} (${workflow.workflowPath})`,
         ...(dashboard ? [`  dashboard : ${dashboard.url || dashboard.htmlPath || 'snapshot'} (${dashboard.opened ? 'opened' : dashboard.mode})`] : []),

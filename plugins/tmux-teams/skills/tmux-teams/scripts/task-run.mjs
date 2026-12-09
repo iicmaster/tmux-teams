@@ -18,7 +18,36 @@ import {
   runAgentWorkflow,
   verifyTokenWorktree,
 } from './agent-loop-runner.mjs'
+import { DASHBOARD_HTML_FILE, resolvePrimaryProjectRoot, writeDashboardSnapshot } from './dashboard.mjs'
 import { AGENT_ID_RE } from './workflow-graph.mjs'
+
+function posixShellQuote(value) {
+  return `'${String(value ?? '').replace(/'/g, "'\"'\"'")}'`
+}
+
+function safeTokenOrShellQuote(value) {
+  const s = String(value ?? '')
+  return /^[A-Za-z0-9_.:-]+$/.test(s) ? s : posixShellQuote(s)
+}
+
+function refreshDashboardSnapshotIfPresent(repo) {
+  const candidates = [resolve(repo)]
+  try {
+    const primary = resolvePrimaryProjectRoot(repo)
+    if (primary && !candidates.includes(primary)) {
+      candidates.push(primary)
+    }
+  } catch {}
+  for (const target of candidates) {
+    try {
+      if (existsSync(join(target, '.tmux-teams', DASHBOARD_HTML_FILE))) {
+        writeDashboardSnapshot(target)
+      }
+    } catch {
+      // Non-fatal: dashboard refresh must never fail a task run
+    }
+  }
+}
 
 function sha256Text(text) {
   return `sha256:${createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex')}`
@@ -345,6 +374,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       slugSeed: specTitle,
       content: queuedMarkdown,
     })
+    refreshDashboardSnapshotIfPresent(repo)
     return {
       ok: true,
       exitCode: 0,
@@ -354,7 +384,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       spec_path: saved.specPath,
       spec_hash: saved.specHash,
       note: 'Commit queued docs/specs/*.md files before running with --auto-merge (or omit --auto-merge to merge manually from tmux-teams/<token>).',
-      next_command: `node ${fileURLToPath(import.meta.url)} --project-root ${JSON.stringify(repo)} --workflow ${opts.workflow} ${JSON.stringify(saved.specPath)} --json`,
+      next_command: `node ${posixShellQuote(fileURLToPath(import.meta.url))} --project-root ${posixShellQuote(repo)} --workflow ${safeTokenOrShellQuote(opts.workflow)} ${posixShellQuote(saved.specPath)} --json`,
     }
   }
 
@@ -434,6 +464,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
     const persistedSpec = ans.spec_path ? { specPath: ans.spec_path, specHash: ans.spec_hash } : null
 
     if (opts.specOnly) {
+      refreshDashboardSnapshotIfPresent(repo)
       return {
         ok: true,
         exitCode: 0,
@@ -455,6 +486,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
         reviewTier: opts.reviewTier ?? ledgerBefore.state?.reviewTier ?? null,
         executors,
       })
+      refreshDashboardSnapshotIfPresent(repo)
       return attachNextCommand(repo, {
         ok: resumed.ok,
         exitCode: resumed.ok ? 0 : 1,
@@ -463,6 +495,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       })
     }
 
+    refreshDashboardSnapshotIfPresent(repo)
     return {
       ok: true,
       exitCode: 0,
@@ -490,6 +523,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       reviewTier: opts.reviewTier ?? ledger.state.reviewTier ?? null,
       executors,
     })
+    refreshDashboardSnapshotIfPresent(repo)
     return attachNextCommand(repo, { ok: res.ok, exitCode: res.ok ? 0 : 1, ...res })
   }
 
@@ -533,6 +567,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
     reviewTier: opts.reviewTier,
     executors,
   })
+  refreshDashboardSnapshotIfPresent(repo)
   return attachNextCommand(repo, { ok: res.ok, exitCode: res.ok ? 0 : 1, ...res })
 }
 
@@ -547,7 +582,7 @@ function attachNextCommand(repo, result) {
   ].join('')
   return {
     ...result,
-    next_command: `node ${fileURLToPath(import.meta.url)} --project-root ${JSON.stringify(repo)} --answer ${result.token_id} --hop ${result.hop_index} --question-hash ${result.question_hash} --outcome ${defaultOutcome} --text "approved" --resume${policyFlags}`,
+    next_command: `node ${posixShellQuote(fileURLToPath(import.meta.url))} --project-root ${posixShellQuote(repo)} --answer ${safeTokenOrShellQuote(result.token_id)} --hop ${result.hop_index} --question-hash ${safeTokenOrShellQuote(result.question_hash)} --outcome ${safeTokenOrShellQuote(defaultOutcome)} --text "approved" --resume${policyFlags}`,
   }
 }
 

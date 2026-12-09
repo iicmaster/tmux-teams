@@ -2,28 +2,33 @@
 // HTTP server endpoints, and detached server lifecycle.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 import {
   DASHBOARD_HTML_FILE,
   DASHBOARD_STATE_FILE,
   analyzeWorkflowGraph,
   collectDashboardState,
+  computeProjectKey,
   ensureDashboard,
   openBrowserUrl,
+  readDashboardRegistry,
+  registerDashboardProject,
   renderDashboardHtml,
   renderWorkflowDiagramSvg,
+  resolvePrimaryProjectRoot,
   startDashboardServer,
   stopDashboard,
   writeDashboardSnapshot,
 } from '../plugins/tmux-teams/skills/tmux-teams/scripts/dashboard.mjs'
 import { runAgentWorkflow } from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-loop-runner.mjs'
+import { executeTaskRun } from '../plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs'
 import { generateDefaultWorkflow, generateSubagents } from '../plugins/tmux-teams/skills/tmux-teams-setup/scripts/subagent-generator.mjs'
 
 async function withTempProject(prefix, fn) {
@@ -581,4 +586,371 @@ test('openBrowserUrl attaches child error listener so missing opener does not cr
   })
   assert.equal(ok, true)
   child.emit('error', new Error('spawn xdg-open ENOENT'))
+})
+
+test('collectDashboardState aggregates runs and queued specs from sibling git worktrees while excluding internal token worktrees', async () => {
+  await withTempProject('dash-wt-main-', async (mainRepo) => {
+    generateDefaultWorkflow({
+      projectRoot: mainRepo,
+      dryRun: false,
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+    })
+    spawnSync('git', ['init', '-b', 'main'], { cwd: mainRepo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: mainRepo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: mainRepo, encoding: 'utf8' })
+    writeFileSync(join(mainRepo, 'README.md'), 'init\n', 'utf8')
+    spawnSync('git', ['add', 'README.md'], { cwd: mainRepo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: mainRepo, encoding: 'utf8' })
+
+    const sibParent = mkdtempSync(join(tmpdir(), 'dash-wt-sib-'))
+    const featureWt = join(sibParent, 'feat-wt')
+    const internalWt = join(featureWt, '.tmux-teams', 'worktrees', 'tok_internal_skip')
+    try {
+      const wtAdd = spawnSync('git', ['-C', mainRepo, 'worktree', 'add', '-b', 'feat/wt-test', featureWt], { encoding: 'utf8' })
+      assert.equal(wtAdd.status, 0, wtAdd.stderr)
+
+      generateDefaultWorkflow({
+        projectRoot: featureWt,
+        dryRun: false,
+        probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+      })
+
+      const runRes = await runAgentWorkflow(featureWt, {
+        tokenId: 'tok_sib_run',
+        workflowId: 'quick-fix',
+        prompt: 'Sibling worktree task',
+        executors: {
+          execAgent: ({ nodeId, agentSpec }) => ({
+            ok: true,
+            outbox_text: `done ${nodeId}\nAGENT_VERDICT: done\n`,
+            verdict: 'done',
+            receipt_identity: `${agentSpec.model} (matched)`,
+          }),
+          execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
+          execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+        },
+      })
+      assert.equal(runRes.status, 'completed')
+
+      const addRes = await executeTaskRun({
+        projectRoot: featureWt,
+        add: true,
+        input: 'Sibling queued task',
+        workflow: 'party-auto',
+      })
+      assert.equal(addRes.ok, true)
+
+      mkdirSync(join(featureWt, '.tmux-teams', 'worktrees'), { recursive: true })
+      const intAdd = spawnSync('git', ['-C', mainRepo, 'worktree', 'add', '-b', 'tmux-teams/tok_internal_skip', internalWt], { encoding: 'utf8' })
+      assert.equal(intAdd.status, 0, intAdd.stderr)
+      mkdirSync(join(internalWt, 'docs', 'specs'), { recursive: true })
+      writeFileSync(join(internalWt, 'docs', 'specs', '2026-12-10-internal-copy.md'), '# Spec: Internal Copy\n\n- status: todo\n', 'utf8')
+
+      const state = collectDashboardState(mainRepo)
+      assert.equal(state.counts.runs_total, 1)
+      assert.equal(state.counts.tasks_todo, 1)
+      assert.equal(state.counts.tasks_total, 2)
+      assert.equal(state.runs[0].token_id, 'tok_sib_run')
+      assert.equal(state.runs[0].worktree_name, basename(featureWt))
+      assert.equal(state.runs[0].worktree_branch, 'feat/wt-test')
+      assert.equal(state.kanban.todo[0].worktree_name, basename(featureWt))
+      assert.equal(state.worktrees.some((w) => w.name === 'tok_internal_skip'), false)
+      assert.equal(state.worktrees.some((w) => w.name === basename(featureWt)), true)
+    } finally {
+      spawnSync('git', ['-C', mainRepo, 'worktree', 'remove', '--force', internalWt], { encoding: 'utf8' })
+      spawnSync('git', ['-C', mainRepo, 'worktree', 'remove', '--force', featureWt], { encoding: 'utf8' })
+      rmSync(sibParent, { recursive: true, force: true })
+    }
+  })
+})
+
+test('executeTaskRun refreshes existing dashboard.html snapshot on task-add and task-run', async () => {
+  await withTempProject('dash-snap-refresh-', async (repo) => {
+    generateDefaultWorkflow({
+      projectRoot: repo,
+      dryRun: false,
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+    })
+    spawnSync('git', ['init', '-b', 'main'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: repo, encoding: 'utf8' })
+    writeFileSync(join(repo, 'README.md'), 'init\n', 'utf8')
+    spawnSync('git', ['add', 'README.md'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' })
+
+    const snap0 = writeDashboardSnapshot(repo)
+    assert.equal(snap0.state.counts.tasks_total, 0)
+
+    const addRes = await executeTaskRun({
+      projectRoot: repo,
+      add: true,
+      input: 'Snapshot refresh task',
+      workflow: 'party-auto',
+    })
+    assert.equal(addRes.ok, true)
+
+    const parseSnapshotState = () => {
+      const html = readFileSync(join(repo, '.tmux-teams', DASHBOARD_HTML_FILE), 'utf8')
+      const m = html.match(/<script id="initial-state" type="application\/json">([\s\S]*?)<\/script>/)
+      assert.ok(m, 'initial-state script must exist in dashboard.html')
+      return JSON.parse(m[1])
+    }
+
+    const afterAdd = parseSnapshotState()
+    assert.equal(afterAdd.counts.tasks_todo, 1)
+    assert.equal(afterAdd.counts.tasks_total, 1)
+
+    const runRes = await executeTaskRun({
+      projectRoot: repo,
+      prompt: 'Run prompt for snapshot refresh',
+      workflow: 'quick-fix',
+    }, {
+      executors: {
+        execAgent: ({ nodeId, agentSpec }) => ({
+          ok: true,
+          outbox_text: `done ${nodeId}\nAGENT_VERDICT: done\n`,
+          verdict: 'done',
+          receipt_identity: `${agentSpec.model} (matched)`,
+        }),
+        execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
+        execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+      },
+    })
+    assert.equal(runRes.ok, true)
+
+    const afterRun = parseSnapshotState()
+    assert.equal(afterRun.counts.tasks_todo, 1)
+    assert.equal(afterRun.counts.tasks_done, 1)
+    assert.equal(afterRun.counts.tasks_total, 2)
+  })
+})
+
+test('multi-project registry isolates boards with unique keys, avoids port collisions, and switches projects via ?project= safely', async () => {
+  const rootParent = mkdtempSync(join(tmpdir(), 'dash-multi-'))
+  const projA = join(rootParent, 'dir-a', 'app')
+  const projB = join(rootParent, 'dir-b', 'app')
+  const registryPath = join(rootParent, 'registry.json')
+  mkdirSync(projA, { recursive: true })
+  mkdirSync(projB, { recursive: true })
+
+  let srvA = null
+  let srvB = null
+  try {
+    for (const repo of [projA, projB]) {
+      generateDefaultWorkflow({
+        projectRoot: repo,
+        dryRun: false,
+        probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+      })
+      spawnSync('git', ['init', '-b', 'main'], { cwd: repo, encoding: 'utf8' })
+      spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' })
+      spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: repo, encoding: 'utf8' })
+      writeFileSync(join(repo, 'README.md'), 'init\n', 'utf8')
+      spawnSync('git', ['add', 'README.md'], { cwd: repo, encoding: 'utf8' })
+      spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' })
+    }
+
+    const runA = await runAgentWorkflow(projA, {
+      tokenId: 'tok_multi_a',
+      workflowId: 'quick-fix',
+      prompt: 'Project A completed task',
+      executors: {
+        execAgent: ({ nodeId, agentSpec }) => ({
+          ok: true,
+          outbox_text: `done ${nodeId}\nAGENT_VERDICT: done\n`,
+          verdict: 'done',
+          receipt_identity: `${agentSpec.model} (matched)`,
+        }),
+        execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
+        execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+      },
+    })
+    assert.equal(runA.status, 'completed')
+
+    const addB1 = await executeTaskRun({ projectRoot: projB, add: true, input: 'Project B task 1', workflow: 'party-auto' })
+    const addB2 = await executeTaskRun({ projectRoot: projB, add: true, input: 'Project B task 2', workflow: 'party-auto' })
+    assert.equal(addB1.ok, true)
+    assert.equal(addB2.ok, true)
+
+    const keyA = computeProjectKey(projA)
+    const keyB = computeProjectKey(projB)
+    assert.notEqual(keyA, keyB)
+
+    srvA = await startDashboardServer(projA, { port: 0, registryPath })
+    srvB = await startDashboardServer(projB, { port: 0, registryPath })
+    assert.notEqual(srvA.port, srvB.port)
+
+    const projListRes = await fetch(`${srvA.url}api/projects`)
+    assert.equal(projListRes.status, 200)
+    const projList = await projListRes.json()
+    assert.equal(projList.ok, true)
+    assert.equal(projList.projects.length, 2)
+    assert.ok(projList.projects.every((p) => p.server_alive === true))
+    assert.ok(projList.projects.some((p) => p.project_key === keyA))
+    assert.ok(projList.projects.some((p) => p.project_key === keyB))
+
+    const stateARes = await fetch(`${srvA.url}api/state`)
+    assert.equal(stateARes.status, 200)
+    const stateA = await stateARes.json()
+    assert.equal(stateA.project_key, keyA)
+    assert.equal(stateA.counts.tasks_done, 1)
+    assert.equal(stateA.counts.tasks_total, 1)
+
+    const switchRes = await fetch(`${srvA.url}api/state?project=${encodeURIComponent(keyB)}`)
+    assert.equal(switchRes.status, 200)
+    const switchedB = await switchRes.json()
+    assert.equal(switchedB.project_key, keyB)
+    assert.equal(switchedB.counts.tasks_todo, 2)
+    assert.equal(switchedB.counts.tasks_total, 2)
+
+    const badSwitchRes = await fetch(`${srvA.url}api/state?project=${encodeURIComponent('../../etc/passwd')}`)
+    assert.equal(badSwitchRes.status, 404)
+  } finally {
+    if (srvB) await srvB.close()
+    if (srvA) await srvA.close()
+    rmSync(rootParent, { recursive: true, force: true })
+  }
+})
+
+test('ensureDashboard on linked git worktree reuses main project board instead of spawning duplicate server', async () => {
+  await withTempProject('dash-primary-wt-', async (mainRepo) => {
+    generateDefaultWorkflow({
+      projectRoot: mainRepo,
+      dryRun: false,
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+    })
+    spawnSync('git', ['init', '-b', 'main'], { cwd: mainRepo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: mainRepo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: mainRepo, encoding: 'utf8' })
+    writeFileSync(join(mainRepo, 'README.md'), 'init\n', 'utf8')
+    spawnSync('git', ['add', 'README.md'], { cwd: mainRepo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: mainRepo, encoding: 'utf8' })
+
+    const sibParent = mkdtempSync(join(tmpdir(), 'dash-primary-sib-'))
+    const wtDir = join(sibParent, 'linked-wt')
+    try {
+      const wtAdd = spawnSync('git', ['-C', mainRepo, 'worktree', 'add', '-b', 'feat/primary-check', wtDir], { encoding: 'utf8' })
+      assert.equal(wtAdd.status, 0, wtAdd.stderr)
+      assert.equal(realpathSync(resolvePrimaryProjectRoot(wtDir)), realpathSync(mainRepo))
+
+      // Refresh primary dashboard.html when executeTaskRun executes in the linked worktree
+      generateDefaultWorkflow({
+        projectRoot: wtDir,
+        dryRun: false,
+        probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+      })
+      const snap0 = writeDashboardSnapshot(mainRepo)
+      assert.equal(snap0.state.counts.tasks_total, 0)
+      const addWt = await executeTaskRun({
+        projectRoot: wtDir,
+        add: true,
+        input: 'Linked worktree task refreshes primary snapshot',
+        workflow: 'party-auto',
+      })
+      assert.equal(addWt.ok, true)
+      const html = readFileSync(join(mainRepo, '.tmux-teams', DASHBOARD_HTML_FILE), 'utf8')
+      const m = html.match(/<script id="initial-state" type="application\/json">([\s\S]*?)<\/script>/)
+      assert.ok(m)
+      const refreshed = JSON.parse(m[1])
+      assert.equal(refreshed.counts.tasks_todo, 1)
+      assert.equal(refreshed.counts.tasks_total, 1)
+    } finally {
+      spawnSync('git', ['-C', mainRepo, 'worktree', 'remove', '--force', wtDir], { encoding: 'utf8' })
+      rmSync(sibParent, { recursive: true, force: true })
+    }
+  })
+})
+
+test('concurrent registerDashboardProject processes do not lose entries and client shellQuote isolates metacharacters', async () => {
+  const rootParent = mkdtempSync(join(tmpdir(), 'dash-reg-conc-'))
+  const registryPath = join(rootParent, '.tmux-teams', 'registry.json')
+  const projRoots = [0, 1, 2, 3].map((i) => {
+    const p = join(rootParent, `proj-${i}`)
+    mkdirSync(p, { recursive: true })
+    return p
+  })
+  try {
+    const modUrl = new URL('../plugins/tmux-teams/skills/tmux-teams/scripts/dashboard.mjs', import.meta.url).href
+    const procs = projRoots.map((p, idx) => new Promise((resolveExit) => {
+      const code = `import(${JSON.stringify(modUrl)}).then(m => { const res = m.registerDashboardProject(${JSON.stringify(p)}, { project_id: 'proj-${idx}' }, { registryPath: ${JSON.stringify(registryPath)} }); process.exit(res ? 0 : 1); });`
+      const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: 'ignore' })
+      child.on('exit', (codeExit) => resolveExit(codeExit))
+    }))
+    const codes = await Promise.all(procs)
+    assert.deepEqual(codes, [0, 0, 0, 0])
+
+    const reg = readDashboardRegistry({ registryPath })
+    for (const p of projRoots) {
+      const key = computeProjectKey(p)
+      assert.ok(reg.projects[key], `missing registered entry for ${p}`)
+    }
+
+    // Competing stale-lock reclaimers: seed dead PID lock and spawn 4 concurrent writers
+    const staleRoots = [4, 5, 6, 7].map((i) => {
+      const p = join(rootParent, `proj-${i}`)
+      mkdirSync(p, { recursive: true })
+      return p
+    })
+    writeFileSync(`${registryPath}.lock`, JSON.stringify({ pid: 99999999, at: Date.now() - 60000 }), 'utf8')
+    const staleProcs = staleRoots.map((p, idx) => new Promise((resolveExit) => {
+      const code = `import(${JSON.stringify(modUrl)}).then(m => { const res = m.registerDashboardProject(${JSON.stringify(p)}, { project_id: 'proj-stale-${idx}' }, { registryPath: ${JSON.stringify(registryPath)} }); process.exit(res ? 0 : 1); });`
+      const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: 'ignore' })
+      child.on('exit', (codeExit) => resolveExit(codeExit))
+    }))
+    const staleCodes = await Promise.all(staleProcs)
+    assert.deepEqual(staleCodes, [0, 0, 0, 0])
+    const regAfterStale = readDashboardRegistry({ registryPath })
+    for (const p of [...projRoots, ...staleRoots]) {
+      const key = computeProjectKey(p)
+      assert.ok(regAfterStale.projects[key], `missing entry after stale-lock reclaim for ${p}`)
+    }
+    assert.equal(existsSync(`${registryPath}.lock`), false)
+    assert.equal(readdirSync(dirname(registryPath)).some((f) => f.includes('.lock')), false)
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(registryPath).mode & 0o777, 0o600)
+      assert.equal(statSync(dirname(registryPath)).mode & 0o777, 0o700)
+
+      // Existing non-.tmux-teams shared directory keeps its permissions while registry file remains 0600
+      const sharedDir = join(rootParent, 'shared-dir')
+      mkdirSync(sharedDir, { recursive: true })
+      chmodSync(sharedDir, 0o755)
+      const sharedReg = join(sharedDir, 'custom-reg.json')
+      const sharedRes = registerDashboardProject(projRoots[0], { project_id: 'shared-check' }, { registryPath: sharedReg })
+      assert.ok(sharedRes)
+      assert.equal(statSync(sharedDir).mode & 0o777, 0o755)
+      assert.equal(statSync(sharedReg).mode & 0o777, 0o600)
+    }
+
+    // Over-age lock owned by a LIVE PID must never be reclaimed
+    writeFileSync(`${registryPath}.lock`, JSON.stringify({ pid: process.pid, at: Date.now() - 60000 }), 'utf8')
+    const liveLockRes = registerDashboardProject(projRoots[0], { project_id: 'blocked-by-live' }, { registryPath })
+    assert.equal(liveLockRes, null)
+    assert.equal(existsSync(`${registryPath}.lock`), true)
+    rmSync(`${registryPath}.lock`, { force: true })
+
+    // Verify rendered client script shell-quotes worktree paths cleanly without backticks
+    const dummyHtml = renderDashboardHtml({
+      schema: 'tmux-teams.dashboard',
+      version: 1,
+      project_key: 'k',
+      project_id: 'p',
+      project_root: rootParent,
+      mode: 'agent',
+      updated_at: new Date().toISOString(),
+      counts: { workflows: 0, unique_subagents: 0, runs_total: 0, tasks_total: 0, configured_agents: 0 },
+      workflows: [],
+      configured_agents: {},
+      subagents: [],
+      projects: [],
+      runs: [],
+      kanban: { todo: [], doing: [], done: [] },
+      sibling_pages: [],
+    })
+    assert.match(dummyHtml, /const shellQuote = \(v\) =>/)
+    assert.doesNotMatch(dummyHtml, /esc\(JSON\.stringify\(r\.worktree_root\)\)/)
+    assert.match(dummyHtml, /switcher\.disabled = !isHttpProto \|\| projects\.length <= 1;/)
+    assert.match(dummyHtml, /switcherEl\.addEventListener\('change', \(\) => \{\s*if \(!isHttp\) return;/)
+  } finally {
+    rmSync(rootParent, { recursive: true, force: true })
+  }
 })

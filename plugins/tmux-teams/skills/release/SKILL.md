@@ -121,7 +121,7 @@ approval by the same model that wrote the code.
    (which can lag behind a push) or two-dot diffs (which include unrelated
    commits on `<default-branch>`):
    ```bash
-   git diff <base-remote>/<default-branch>...HEAD > /tmp/pr-<topic>.diff
+   git diff -U8 <base-remote>/<default-branch>...HEAD > /tmp/pr-<topic>.diff
    git diff --check <base-remote>/<default-branch>...HEAD
    ```
    (Or resolve `BASE_SHA="$(git merge-base <base-remote>/<default-branch> HEAD)"`
@@ -188,12 +188,18 @@ approval by the same model that wrote the code.
    (`gh pr comment <N> --body-file .mailbox-out/<task-id>`, or host
    equivalent), including the verdict, per-voice bottom lines, and the receipt's
    `effective_identity` and `identity_status`.
-7. Apply must-fix findings (two-or-more matching voices, or any blocking
-   finding) with a new commit on `release/<topic>`, re-run the project's
-   verification checks and `git diff --check`, push the fix commits to
-   `<push-remote>`, and re-run Step 3 on the new
-   `git diff <base-remote>/<default-branch>...HEAD`. A `BLOCKED` verdict stops
-   the release outright.
+7. Verify each reported must-fix or blocking finding against the full file
+   first (diff-only reviewers can miss lines outside unified context):
+   - If a finding is a verified false positive caused by clipped diff context,
+     quote the verbatim full-file lines in the PR audit comment and keep the
+     existing code intact.
+   - For valid must-fix findings, sweep all PR-changed files for the same
+     bug class (not only the single cited line) so sibling gaps close in one
+     commit on `release/<topic>`, re-run the project's
+     verification checks and `git diff --check`, push the fix commits to
+     `<push-remote>`, and re-run Step 3 with `-U8` on the new
+     `git diff -U8 <base-remote>/<default-branch>...HEAD`. A `BLOCKED` verdict
+     stops the release outright.
 
 ## 4. Merge
 

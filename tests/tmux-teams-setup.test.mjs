@@ -94,7 +94,7 @@ test('setup script contains no curl|bash pipeline and uses pinned npm specs', ()
   const src = readFileSync(SETUP_SCRIPT, 'utf8')
   assert.doesNotMatch(src, /curl[^\n|]*\|\s*(?:ba)?sh/i)
   assert.doesNotMatch(src, /wget[^\n|]*\|\s*(?:ba)?sh/i)
-  assert.equal(BMAD_METHOD_SPEC, 'bmad-method@6.12.4')
+  assert.equal(BMAD_METHOD_SPEC, 'bmad-method@7.2.1')
   assert.equal(OPENCODE_SPEC, '@opencode/cli@2.3.2')
 })
 
@@ -1267,6 +1267,84 @@ test('R7 launcher refusal & failed prefix probe: public check and install --dry-
       assert.equal(warmRes.code, 'opencode_prefix_unverified')
       assert.equal(warmRes.failedStep, 'warm-opencode-cache')
     }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('bootstrap installs pinned bmad-method@7.2.1 on --yes when _bmad is absent and skips on --skip-bmad or --dry-run', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'tmux-teams-setup-bootstrap-bmad-'))
+  try {
+    const home = join(tmp, 'home')
+    const proj = join(tmp, 'app')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(proj, { recursive: true })
+    const binDir = makeFakeBinEnv(home)
+    const testEnv = { ...process.env, HOME: home, USERPROFILE: home, PATH: binDir, NPM_CONFIG_CACHE: join(tmp, 'npm-cache') }
+
+    // 1. Dry-run plans install-bmad without invoking npx install
+    const dryLogs = []
+    const dryCalls = []
+    const dryCode = main(['bootstrap', '--project-root', proj, '--harness', 'claude', '--json'], {
+      env: testEnv,
+      out: (line) => dryLogs.push(line),
+      err: () => {},
+      run: (cmd, args) => {
+        dryCalls.push([cmd, ...args])
+        return { status: 0, stdout: 'uv 0.5.0\n', stderr: '' }
+      },
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+    })
+    assert.equal(dryCode, 0)
+    const dryPayload = JSON.parse(dryLogs.join('\n'))
+    assert.equal(dryPayload.bmad.spec, 'bmad-method@7.2.1')
+    assert.ok(dryPayload.bmad.planned.includes('install-bmad'))
+    assert.equal(dryPayload.bmad.applied.length, 0)
+    assert.equal(dryCalls.some((c) => c.includes('bmad-method@7.2.1')), false)
+
+    // 2. --yes installs bmad-method@7.2.1 when injected run succeeds and creates _bmad
+    const applyLogs = []
+    const applyCalls = []
+    const applyCode = main(['bootstrap', '--yes', '--no-dashboard', '--project-root', proj, '--harness', 'claude', '--json'], {
+      env: testEnv,
+      out: (line) => applyLogs.push(line),
+      err: () => {},
+      run: (cmd, args) => {
+        applyCalls.push([cmd, ...args])
+        if (isMockNpx(cmd) && args.includes('bmad-method@7.2.1')) {
+          mkdirSync(join(proj, '_bmad'), { recursive: true })
+          mkdirSync(join(proj, '.claude', 'skills', 'bmad-party-mode', 'scripts'), { recursive: true })
+          writeFileSync(join(proj, '.claude', 'skills', 'bmad-party-mode', 'scripts', 'resolve_party.py'), '# ok\n')
+          return { status: 0, stdout: 'installed bmad-method@7.2.1\n', stderr: '' }
+        }
+        return { status: 0, stdout: 'uv 0.5.0\n', stderr: '' }
+      },
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+    })
+    assert.equal(applyCode, 0, applyLogs.join('\n'))
+    const applyPayload = JSON.parse(applyLogs.join('\n'))
+    assert.ok(applyPayload.bmad.applied.includes('install-bmad'))
+    assert.ok(applyCalls.some((c) => c.includes('bmad-method@7.2.1')))
+
+    // 3. --skip-bmad leaves BMAD uninstalled
+    const proj2 = join(tmp, 'app-skip')
+    mkdirSync(proj2, { recursive: true })
+    const skipLogs = []
+    const skipCalls = []
+    const skipCode = main(['bootstrap', '--yes', '--skip-bmad', '--no-dashboard', '--project-root', proj2, '--harness', 'claude', '--json'], {
+      env: testEnv,
+      out: (line) => skipLogs.push(line),
+      err: () => {},
+      run: (cmd, args) => {
+        skipCalls.push([cmd, ...args])
+        return { status: 0, stdout: 'uv 0.5.0\n', stderr: '' }
+      },
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+    })
+    assert.equal(skipCode, 0)
+    const skipPayload = JSON.parse(skipLogs.join('\n'))
+    assert.equal(skipPayload.bmad.skipped, true)
+    assert.equal(skipCalls.some((c) => c.includes('bmad-method@7.2.1')), false)
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
