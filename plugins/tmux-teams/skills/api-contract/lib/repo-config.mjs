@@ -1,5 +1,5 @@
 // repo-config.mjs — ค้นหา/อ่านคอนฟิกโครงสร้างแอปของโปรเจกต์เป้าหมาย (Node stdlib ล้วน)
-// รองรับทั้ง zero-config auto-detect (Laravel / CodeIgniter 3) และไฟล์กำหนดเอง:
+// รองรับทั้ง zero-config auto-detect (Laravel / CodeIgniter 3 / Go gin ผ่าน go.mod) และไฟล์กำหนดเอง:
 //   1. <repoRoot>/docs/api/api-contract.config.json
 //   2. <repoRoot>/.agents/api-contract.config.json
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync } from 'node:fs';
@@ -123,6 +123,7 @@ function normalizeStack(raw) {
   const s = String(raw || '').toLowerCase().trim();
   if (s === 'laravel' || s === 'laravel6' || s.startsWith('laravel')) return 'laravel';
   if (s === 'ci3' || s === 'codeigniter3' || s.startsWith('codeigniter')) return 'ci3';
+  if (s === 'go' || s === 'gin' || s === 'go-gin') return 'go';
   return s;
 }
 
@@ -137,6 +138,10 @@ export function looksLikeLaravel(appDir) {
 
 export function looksLikeCi3(appDir) {
   return existsSync(join(appDir, 'application', 'controllers'));
+}
+
+export function looksLikeGo(appDir) {
+  return existsSync(join(appDir, 'go.mod'));
 }
 
 function sortApps(apps) {
@@ -168,6 +173,8 @@ export function detectApps(repoRoot) {
       addApp('api', 'laravel', '.');
     } else if (looksLikeCi3(repoRoot)) {
       addApp('service', 'ci3', '.');
+    } else if (looksLikeGo(repoRoot)) {
+      addApp('api', 'go', '.');
     }
 
     for (const entry of readdirSync(repoRoot, { withFileTypes: true })) {
@@ -178,6 +185,8 @@ export function detectApps(repoRoot) {
         addApp(entry.name, 'laravel', entry.name);
       } else if (looksLikeCi3(subDir)) {
         addApp(entry.name, 'ci3', entry.name);
+      } else if (looksLikeGo(subDir)) {
+        addApp(entry.name, 'go', entry.name);
       }
     }
   }
