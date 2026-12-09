@@ -1,0 +1,41 @@
+// receipt acp-session-receipt.v1 ครบทุก key (ค่าสร้างเอง ไม่ใช่ของเครื่องจริง) — ใช้ร่วม approval-advisor/validate tests
+const d = (c) => `sha256:${c.repeat(64)}`;
+
+export function fullReceipt({ worker = 'codex', identity = 'gpt-6-luna[max]', status = 'matched', taskId = 'rev-1', outcome = 'succeeded' } = {}) {
+  return {
+    schema: 'acp-session-receipt',
+    schema_version: 'acp-session-receipt.v1',
+    task_id: taskId,
+    dispatch_id: '00000000-0000-4000-8000-000000000001',
+    agent_id: null,
+    worker,
+    transport: 'acp',
+    requested_operation: 'new',
+    performed_operation: 'new',
+    operation_outcome: outcome,
+    requested_resume_session_id: null,
+    effective_session_id: 'fixture-session-1',
+    prior_dispatch_id: null,
+    prior_receipt_digest: null,
+    operation_witness: 'new_session_id_returned',
+    operation_request_digest: d('1'),
+    operation_response_digest: d('2'),
+    operation_rpc_id: 2,
+    operation_acknowledged_at: '2026-12-08T00:00:00.000Z',
+    requested_model: identity.replace(/\[.*$/, ''),
+    requested_reasoning_effort: /\[(.*)\]$/.exec(identity)?.[1] ?? null,
+    effective_identity: identity,
+    identity_status: status,
+    adapter_package_spec: '@fixture/acp@1.0.0',
+    adapter_resolved_version: '1.0.0',
+    adapter_integrity: 'sha512-' + 'A'.repeat(86) + '==',
+    adapter_metadata_digest: d('3'),
+    adapter_entry_digest: d('4'),
+    initialize_agent_info: { name: '@fixture/acp', version: '1.0.0' },
+    execution_profile_digest: d('5'),
+    initial_agent_mode: 'read-only',
+    codex_executable_identity: { name: 'codex', realpath_digest: d('6'), executable_digest: d('7'), version: 'codex-cli 0.0.0' },
+    node_executable_identity: { name: 'node', realpath_digest: d('8'), executable_digest: d('9'), version: 'v24.0.0' },
+    resume_status: 'not_requested',
+  };
+}
