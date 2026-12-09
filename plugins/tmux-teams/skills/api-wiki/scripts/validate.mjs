@@ -427,6 +427,13 @@ export function defaultGitOps(repoRoot) {
       return res.status === 0 ? res.stdout : null;
     },
     commitExists: (sha) => git(['cat-file', '-e', `${sha}^{commit}`]) !== null,
+    isFileCleanAtHead: (relPath) => {
+      const norm = relPath.replace(/\\/g, '/');
+      const statusOut = git(['status', '--porcelain=v1', '--', norm]);
+      if (statusOut === null || statusOut.trim() !== '') return false;
+      const diffRes = spawnSync('git', ['-C', repoRoot, 'diff', '--quiet', 'HEAD', '--', norm]);
+      return diffRes.status === 0;
+    },
     readFileAtCommitTop: (topRelPath, commit) => git(['show', `${commit}:${topRelPath.replace(/\\/g, '/')}`]),
   };
 }
@@ -752,6 +759,9 @@ export async function runValidation(options = {}) {
           const committed = gitOps.readFileBytesAtCommit(rel, 'HEAD');
           if (committed == null) throw new Error(`${rel} ไม่ได้ commit ที่ HEAD`);
           if (!Buffer.from(committed).equals(worktree)) throw new Error(`${rel} ใน working tree ต่างจากที่ commit ที่ HEAD`);
+          if (typeof gitOps.isFileCleanAtHead === 'function' && !gitOps.isFileCleanAtHead(rel)) {
+            throw new Error(`${rel} ไม่สะอาดเมื่อเทียบกับ HEAD (staged หรือเปลี่ยน filemode)`);
+          }
           return Buffer.from(committed);
         } : null,
         commitExists: canGit ? (sha) => gitOps.commitExists(sha) : null,

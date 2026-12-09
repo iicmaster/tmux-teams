@@ -1857,3 +1857,15 @@ test('validate advisor-receipt r3: reviewed_commit ไม่มีอยู่�
   assert.equal(rep.valid, false);
   assert.match(invalidDetails(rep), /reviewed_commit e{40} ไม่มีอยู่จริงใน repo/);
 });
+
+test('validate advisor-receipt r4: เปลี่ยน filemode (chmod +x) โดย bytes เหมือน HEAD → INVALID_APPROVAL', async () => {
+  const { repo, head } = advisorGitRepo();
+  gitIn(repo, 'config', 'core.filemode', 'true');
+  writeAdvisorEvidence(repo, ADVISOR_POLICY_YML, head);
+  gitIn(repo, 'add', '-A');
+  gitIn(repo, 'commit', '-q', '-m', 'evidence');
+  fs.chmodSync(path.join(repo, 'docs/api/reviews/get-root.receipt.json'), 0o755);
+  const rep = await validate(repo, { deps: await makeDeps(repo), gitOps: defaultGitOps(repo) });
+  assert.equal(rep.valid, false);
+  assert.match(invalidDetails(rep), /ไม่สะอาดเมื่อเทียบกับ HEAD/);
+});
