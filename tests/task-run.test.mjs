@@ -24,6 +24,12 @@ async function withTempRepo(prefix, fn) {
       JSON.stringify(buildDefaultAgentWorkflow({ projectId: 'task-run-test' }), null, 2),
       'utf8',
     )
+    spawnSync('git', ['init', '-b', 'main'], { cwd: dir, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: dir, encoding: 'utf8' })
+    writeFileSync(join(dir, 'README.md'), 'init\n', 'utf8')
+    spawnSync('git', ['add', '-A'], { cwd: dir, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: dir, encoding: 'utf8' })
     return await fn(dir)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -259,11 +265,12 @@ test('--add queues structured spec into docs/specs/ and positional {path-of-spec
 
     // Positional {prompt} -> treats non-file argument as prompt and runs spec_author -> grill_gate_spec
     const byPrompt = await executeTaskRun(
-      parseTaskRunArgs(['--project-root', repo, 'Create export button']),
+      parseTaskRunArgs(['--project-root', repo, '--review-gate-mode', 'strict', '--review-tier', 'top', 'Create export button']),
       { executors: { ...executors, execAgent: ({ agentSpec }) => ({ ok: true, outbox_text: 'draft\nAGENT_VERDICT: spec_ready\n', verdict: 'spec_ready', receipt_identity: `${agentSpec.model} (matched)` }) } },
     )
     assert.equal(byPrompt.ok, true)
     assert.equal(byPrompt.status, 'waiting_human')
     assert.equal(byPrompt.node_id, 'grill_gate_spec')
+    assert.match(byPrompt.next_command, /--review-gate-mode strict --review-tier top/)
   })
 })

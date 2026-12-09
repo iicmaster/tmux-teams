@@ -2,7 +2,9 @@
 // HTTP server endpoints, and detached server lifecycle.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -14,6 +16,7 @@ import {
   analyzeWorkflowGraph,
   collectDashboardState,
   ensureDashboard,
+  openBrowserUrl,
   renderDashboardHtml,
   renderWorkflowDiagramSvg,
   startDashboardServer,
@@ -47,6 +50,12 @@ test('collectDashboardState counts workflows, unique subagents, files across har
       dryRun: false,
       probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
     })
+    spawnSync('git', ['init', '-b', 'main'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: repo, encoding: 'utf8' })
+    writeFileSync(join(repo, 'README.md'), 'init\n', 'utf8')
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' })
 
     // Seed one unrelated AGY skill that must NOT be counted as a persona subagent
     const nonPersonaSkill = join(repo, '.agents', 'skills', 'custom-helper')
@@ -104,6 +113,12 @@ test('renderDashboardHtml and startDashboardServer serve live state and escape X
       dryRun: false,
       probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
     })
+    spawnSync('git', ['init', '-b', 'main'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: repo, encoding: 'utf8' })
+    writeFileSync(join(repo, 'README.md'), 'init\n', 'utf8')
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' })
 
     // HTML injection check in serialized state
     const state = collectDashboardState(repo)
@@ -154,6 +169,12 @@ test('ensureDashboard spawns once, reuses healthy server, respects TMUX_TEAMS_NO
       dryRun: false,
       probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
     })
+    spawnSync('git', ['init', '-b', 'main'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: repo, encoding: 'utf8' })
+    writeFileSync(join(repo, 'README.md'), 'init\n', 'utf8')
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' })
 
     const openedUrls = []
     const testEnv = {
@@ -211,6 +232,12 @@ test('analyzeWorkflowGraph and renderWorkflowDiagramSvg distinguish loopable wor
       dryRun: false,
       probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
     })
+    spawnSync('git', ['init', '-b', 'main'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: repo, encoding: 'utf8' })
+    writeFileSync(join(repo, 'README.md'), 'init\n', 'utf8')
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' })
     const wfPath = join(repo, '.tmux-teams', 'workflow.json')
     const wfJson = JSON.parse(readFileSync(wfPath, 'utf8'))
     wfJson.workflows['linear-audit'] = {
@@ -295,6 +322,18 @@ test('collectDashboardState builds 3-column Kanban (Todo specs, Doing live runs,
       dryRun: false,
       probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
     })
+    spawnSync('git', ['init', '-b', 'main'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: repo, encoding: 'utf8' })
+    writeFileSync(join(repo, 'README.md'), 'init\n', 'utf8')
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['init', '-b', 'main'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: repo, encoding: 'utf8' })
+    writeFileSync(join(repo, 'README.md'), 'init\n', 'utf8')
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' })
 
     // Seed 2 specs in docs/specs/: one waiting in Todo, one already claimed by a Done run
     mkdirSync(join(repo, 'docs', 'specs'), { recursive: true })
@@ -388,6 +427,12 @@ test('ensureDashboard rejects non-loopback SSRF URLs and stopDashboard refuses u
       dryRun: false,
       probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
     })
+    spawnSync('git', ['init', '-b', 'main'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: repo, encoding: 'utf8' })
+    writeFileSync(join(repo, 'README.md'), 'init\n', 'utf8')
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' })
 
     // Fake state pointing to a dummy local server whose URL is non-loopback hostname OR wrong schema/project_root
     let hitCount = 0
@@ -455,6 +500,12 @@ test('collectDashboardState excludes unrun specs with declared_status doing/done
       dryRun: false,
       probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
     })
+    spawnSync('git', ['init', '-b', 'main'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: repo, encoding: 'utf8' })
+    writeFileSync(join(repo, 'README.md'), 'init\n', 'utf8')
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' })
     mkdirSync(join(repo, 'docs', 'specs'), { recursive: true })
     writeFileSync(join(repo, 'docs', 'specs', '01-todo.md'), '# Spec: Should Be Todo\n\n- status: todo\n', 'utf8')
     writeFileSync(join(repo, 'docs', 'specs', '02-doing.md'), '# Spec: Already Doing\n\n- status: doing\n', 'utf8')
@@ -464,4 +515,15 @@ test('collectDashboardState excludes unrun specs with declared_status doing/done
     assert.deepEqual(state.kanban.todo.map((t) => t.title), ['Should Be Todo'])
     assert.equal(state.counts.tasks_todo, 1)
   })
+})
+
+test('openBrowserUrl attaches child error listener so missing opener does not crash', async () => {
+  const child = new EventEmitter()
+  child.unref = () => {}
+  const ok = openBrowserUrl('http://127.0.0.1:4567/', {
+    platform: 'linux',
+    run: () => child,
+  })
+  assert.equal(ok, true)
+  child.emit('error', new Error('spawn xdg-open ENOENT'))
 })

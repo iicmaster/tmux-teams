@@ -1368,6 +1368,7 @@ export function openBrowserUrl(url, { platform = process.platform, run = spawn }
       args = [url]
     }
     const child = run(cmd, args, { detached: true, stdio: 'ignore' })
+    child?.on?.('error', () => {})
     child?.unref?.()
     return true
   } catch {
@@ -1408,11 +1409,10 @@ async function isHealthyDashboardServer(state, expectedRepo) {
   if (canonicalPath(state.project_root) !== canonicalPath(expectedRepo)) return false
   const healthUrl = parseLoopbackDashboardUrl(state.url, state.port ?? null)
   if (!healthUrl) return false
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 600)
   try {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 600)
     const res = await fetch(healthUrl, { signal: controller.signal, redirect: 'error' })
-    clearTimeout(timer)
     if (!res.ok) return false
     const json = await res.json()
     return json?.ok === true
@@ -1420,6 +1420,8 @@ async function isHealthyDashboardServer(state, expectedRepo) {
       && canonicalPath(json?.project_root) === canonicalPath(expectedRepo)
   } catch {
     return false
+  } finally {
+    clearTimeout(timer)
   }
 }
 

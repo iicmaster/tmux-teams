@@ -518,13 +518,28 @@ export function generateDefaultWorkflow({
   }
 
   let reviewGateHint = null
+  const effectiveGateMode = reviewGateMode ?? 'tiered'
   const strictReady = agyReady && claudeReady && codexReady
-  if (!strictReady && reviewGateMode !== 'opencode-free') {
+  const missingPaid = [
+    !agyReady ? 'agy' : null,
+    !claudeReady ? 'claude' : null,
+    !codexReady ? 'codex' : null,
+  ].filter(Boolean)
+  if (effectiveGateMode === 'strict' && !strictReady) {
     needsConfig = true
     reviewGateHint = ocReady
       ? 'Strict 3-family review_gate requires agy + claude + codex; run `lane-setup` or opt into `REVIEW_GATE_MODE=opencode-free`.'
       : 'Strict 3-family review_gate requires agy + claude + codex; run `lane-setup` or install OpenCode (`tmux-teams-setup install`) for `REVIEW_GATE_MODE=opencode-free`.'
     notes.push(reviewGateHint)
+  } else if (effectiveGateMode === 'tiered' && !strictReady) {
+    if (!agyReady && !claudeReady && !codexReady && !ocReady) {
+      needsConfig = true
+      reviewGateHint = 'Tiered review_gate found no ready paid or opencode lanes; run `lane-setup` or install OpenCode (`tmux-teams-setup install`) for `REVIEW_GATE_MODE=opencode-free`.'
+      notes.push(reviewGateHint)
+    } else {
+      reviewGateHint = `Tiered default active (sol+neon+opus -> paid mix -> opencode free fill). Missing paid lanes: ${missingPaid.join(', ')}; configure them with \`lane-setup\` or run with \`REVIEW_GATE_MODE=opencode-free\`.`
+      notes.push(reviewGateHint)
+    }
   }
 
   const detectedVerify = detectVerifyCommand(projectRoot, verifyCommand)

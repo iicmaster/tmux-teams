@@ -2,6 +2,7 @@
 // and human_gate pause/resume tests for `.tmux-teams/workflow.json`.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -28,7 +29,7 @@ const RUNNER_CLI = fileURLToPath(
   new URL('../plugins/tmux-teams/skills/tmux-teams/scripts/agent-loop-runner.mjs', import.meta.url),
 )
 
-async function withTempRepo(prefix, fn, { initGit = false } = {}) {
+async function withTempRepo(prefix, fn, { initGit = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   try {
     mkdirSync(join(dir, '.tmux-teams'), { recursive: true })
@@ -645,5 +646,165 @@ test('acquireTokenLease safely reclaims dead-PID stale lock and preserves live l
     assert.equal(held.ok, false)
     assert.equal(held.code, 'lease_held')
     releaseTokenLease(repo, 'tok_race', 'live-run-1')
+
+    // Corrupt / partial / unreadable lock must fail closed and NEVER be unlinked
+    writeFileSync(lockPath, '{partial-json', 'utf8')
+    const corrupt = acquireTokenLease(repo, 'tok_race', 'live-run-3')
+    assert.equal(corrupt.ok, false)
+    assert.equal(corrupt.code, 'lease_held')
+    assert.equal(readFileSync(lockPath, 'utf8'), '{partial-json')
+    rmSync(lockPath, { force: true })
+  })
+})
+
+test('non-git token_isolated fails closed and non-git captureTreeDigest tracks file edits', async () => {
+  await withTempRepo('runner-nongit-', async (repo) => {
+    const wtFail = ensureTokenWorktree(repo, 'tok_nongit')
+    assert.equal(wtFail.ok, false)
+    assert.match(wtFail.reason, /requires a git repository/)
+
+    writeFileSync(join(repo, 'note.txt'), 'v1\n', 'utf8')
+    const d1 = captureTreeDigest(repo)
+    assert.match(d1, /^sha256:/)
+    writeFileSync(join(repo, 'note.txt'), 'v2\n', 'utf8')
+    const d2 = captureTreeDigest(repo)
+    assert.notEqual(d2, d1, 'non-git captureTreeDigest must detect file edits')
+
+    // Workflow with token_isolated in non-git repo blocks cleanly
+    const blocked = await runAgentWorkflow(repo, { tokenId: 'tok_nongit_run', workflowId: 'quick-fix' })
+    assert.equal(blocked.ok, false)
+    assert.equal(blocked.code, 'worktree_failed')
+  }, { initGit: false })
+})
+
+test('workflow_digest, review_gate_mode, artifact_hash, and missing spec fail closed across pause/resume', async () => {
+  await withTempRepo('runner-continuity-', async (repo) => {
+    mkdirSync(join(repo, 'docs', 'specs'), { recursive: true })
+    const specRel = 'docs/specs/cont.md'
+    const specText = '# Spec\n\n- status: todo\n'
+    writeFileSync(join(repo, specRel), specText, 'utf8')
+    const specHash = `sha256:${createHash('sha256').update(specText, 'utf8').digest('hex')}`
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'add spec'], { cwd: repo, encoding: 'utf8' })
+
+    const seenGateModes = []
+    const paused = await runAgentWorkflow(repo, {
+      tokenId: 'tok_cont',
+      workflowId: 'party-auto',
+      specPath: specRel,
+      specHash,
+      reviewGateMode: 'strict',
+      reviewTier: 'top',
+      executors: {
+        execAgent: ({ agentSpec, workdir, nodeId }) => {
+          const out = join(workdir, '.tmux-teams', 'agent-runs', `${nodeId}.md`)
+          mkdirSync(join(workdir, '.tmux-teams', 'agent-runs'), { recursive: true })
+          writeFileSync(out, 'plan content\nAGENT_VERDICT: plan_ready\n', 'utf8')
+          return {
+            ok: true,
+            outbox_path: out,
+            outbox_text: 'plan content\nAGENT_VERDICT: plan_ready\n',
+            verdict: 'plan_ready',
+            receipt_identity: `${agentSpec.model} (matched)`,
+          }
+        },
+        execReviewGate: ({ reviewGateMode, reviewTier }) => {
+          seenGateModes.push({ reviewGateMode, reviewTier })
+          return { outcome: 'pass', report: { ok: true }, findings: [] }
+        },
+      },
+    })
+    assert.equal(paused.status, 'waiting_human')
+    assert.equal(paused.review_gate_mode, 'strict')
+    assert.equal(paused.review_tier, 'top')
+    assert.deepEqual(seenGateModes[0], { reviewGateMode: 'strict', reviewTier: 'top' })
+
+    // Missing/modified pending artifact fails answerAgentGate
+    const savedOutbox = paused.artifact
+    const origOutbox = readFileSync(savedOutbox, 'utf8')
+    writeFileSync(savedOutbox, 'tampered artifact\n', 'utf8')
+    const tamperedAns = answerAgentGate(repo, {
+      tokenId: 'tok_cont',
+      hopIndex: paused.hop_index,
+      questionHash: paused.question_hash,
+      outcome: 'approved',
+      answer: 'ok',
+    })
+    assert.equal(tamperedAns.ok, false)
+    assert.equal(tamperedAns.code, 'artifact_hash_mismatch')
+    writeFileSync(savedOutbox, origOutbox, 'utf8')
+
+    // Modifying workflow.json mid-run fails closed with workflow_digest_mismatch
+    const wfPath = join(repo, '.tmux-teams', AGENT_WORKFLOW_FILE)
+    const origWf = readFileSync(wfPath, 'utf8')
+    const parsedWf = JSON.parse(origWf)
+    parsedWf.limits.max_hops += 1
+    writeFileSync(wfPath, JSON.stringify(parsedWf, null, 2), 'utf8')
+    const wfMismatch = answerAgentGate(repo, {
+      tokenId: 'tok_cont',
+      hopIndex: paused.hop_index,
+      questionHash: paused.question_hash,
+      outcome: 'approved',
+      answer: 'ok',
+    })
+    assert.equal(wfMismatch.ok, false)
+    assert.equal(wfMismatch.code, 'workflow_digest_mismatch')
+    writeFileSync(wfPath, origWf, 'utf8')
+
+    // Valid answer succeeds; resume preserves pinned reviewGateMode/reviewTier and detects missing spec
+    const okAns = answerAgentGate(repo, {
+      tokenId: 'tok_cont',
+      hopIndex: paused.hop_index,
+      questionHash: paused.question_hash,
+      outcome: 'approved',
+      answer: 'approved plan',
+    })
+    assert.equal(okAns.ok, true)
+
+    // Delete approved spec from worktree and repo -> resume must fail closed with spec_hash_mismatch
+    rmSync(join(repo, '.tmux-teams', 'worktrees', 'tok_cont', specRel), { force: true })
+    rmSync(join(repo, specRel), { force: true })
+    const missingSpec = await runAgentWorkflow(repo, {
+      tokenId: 'tok_cont',
+      workflowId: 'party-auto',
+    })
+    assert.equal(missingSpec.ok, false)
+    assert.equal(missingSpec.code, 'spec_hash_mismatch')
+
+    // Mismatched review policy on resume fails closed on a separate fresh token
+    writeFileSync(join(repo, specRel), specText, 'utf8')
+    const paused2 = await runAgentWorkflow(repo, {
+      tokenId: 'tok_cont_pol',
+      workflowId: 'party-auto',
+      specPath: specRel,
+      specHash,
+      reviewGateMode: 'strict',
+      reviewTier: 'top',
+      executors: {
+        execAgent: ({ agentSpec }) => ({
+          ok: true,
+          outbox_text: 'plan\nAGENT_VERDICT: plan_ready\n',
+          verdict: 'plan_ready',
+          receipt_identity: `${agentSpec.model} (matched)`,
+        }),
+        execReviewGate: () => ({ outcome: 'pass', report: { ok: true }, findings: [] }),
+      },
+    })
+    assert.equal(paused2.status, 'waiting_human')
+    const ans2 = answerAgentGate(repo, {
+      tokenId: 'tok_cont_pol',
+      hopIndex: paused2.hop_index,
+      questionHash: paused2.question_hash,
+      outcome: 'approved',
+      answer: 'ok',
+    })
+    assert.equal(ans2.ok, true)
+    const badPolicy = await runAgentWorkflow(repo, {
+      tokenId: 'tok_cont_pol',
+      workflowId: 'party-auto',
+      reviewGateMode: 'opencode-free',
+    })
+    assert.equal(badPolicy.ok, false)
+    assert.equal(badPolicy.code, 'review_policy_mismatch')
   })
 })

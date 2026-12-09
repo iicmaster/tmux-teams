@@ -7,9 +7,9 @@ import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   accessSync, appendFileSync, closeSync, constants as fsConstants, copyFileSync, existsSync,
-  lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, unlinkSync, writeFileSync,
+  linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { OPENCODE_PACKAGE_SPEC } from '../../party-mode/scripts/review-profiles.mjs'
@@ -168,88 +168,104 @@ export function acquireTokenLease(repo, tokenId, runId) {
   const payload = JSON.stringify({ pid: process.pid, run_id: runId, acquired_at: new Date().toISOString() })
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    // Publish owner payload atomically: write complete JSON to a unique temp file
+    // and linkSync into place so readers never see a truncated/empty lock file.
+    const tmpFile = `${lockFile}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`
+    let published = false
     try {
-      const fd = openSync(lockFile, 'wx', 0o600)
+      const fd = openSync(tmpFile, 'wx', 0o600)
       try {
         writeFileSync(fd, `${payload}\n`, 'utf8')
       } finally {
         closeSync(fd)
       }
-      return { ok: true, lockFile }
+      linkSync(tmpFile, lockFile)
+      published = true
     } catch (error) {
       if (error?.code !== 'EEXIST') {
         return { ok: false, code: 'lease_error', detail: error?.message || 'failed to acquire lease' }
       }
-      let existing = null
-      let staleStat = null
-      let rawBefore = null
-      try {
-        staleStat = lstatSync(lockFile)
-        rawBefore = readFileSync(lockFile, 'utf8')
-        existing = JSON.parse(rawBefore)
-      } catch {
-        existing = null
+    } finally {
+      try { unlinkSync(tmpFile) } catch {}
+    }
+    if (published) return { ok: true, lockFile }
+
+    let existing = null
+    let staleStat = null
+    let rawBefore = null
+    try {
+      staleStat = lstatSync(lockFile)
+      rawBefore = readFileSync(lockFile, 'utf8')
+      existing = JSON.parse(rawBefore)
+    } catch {
+      return { ok: false, code: 'lease_held', detail: `token ${tokenId} lock is unreadable or still initializing` }
+    }
+    if (!existing || !Number.isInteger(existing.pid)) {
+      return { ok: false, code: 'lease_held', detail: `token ${tokenId} lock has no valid owner pid` }
+    }
+    if (pidAlive(existing.pid)) {
+      return {
+        ok: false,
+        code: 'lease_held',
+        detail: `token ${tokenId} lease is held by active pid ${existing.pid} (run ${existing.run_id})`,
       }
-      if (existing && pidAlive(existing.pid)) {
+    }
+    // Atomic stale-lock reclamation: serialize reclaimers via O_EXCL reclaim lock
+    // and re-verify file identity + valid parsed dead PID inside the critical section.
+    let rfd = null
+    try {
+      rfd = openSync(reclaimFile, 'wx', 0o600)
+      writeFileSync(rfd, `${JSON.stringify({ pid: process.pid, run_id: runId })}\n`, 'utf8')
+    } catch (reclaimErr) {
+      if (reclaimErr?.code === 'EEXIST') {
+        let reclaimOwner = null
+        try { reclaimOwner = JSON.parse(readFileSync(reclaimFile, 'utf8')) } catch {}
+        if (reclaimOwner && Number.isInteger(reclaimOwner.pid) && !pidAlive(reclaimOwner.pid)) {
+          try { unlinkSync(reclaimFile) } catch {}
+        }
+        continue
+      }
+      return { ok: false, code: 'lease_held', detail: `stale lock reclamation failed: ${reclaimErr.message}` }
+    }
+    try {
+      let curStat = null
+      let curRaw = null
+      let curParsed = null
+      try {
+        curStat = lstatSync(lockFile)
+        curRaw = readFileSync(lockFile, 'utf8')
+        curParsed = JSON.parse(curRaw)
+      } catch (readErr) {
+        if (readErr?.code === 'ENOENT') continue
+        return { ok: false, code: 'lease_held', detail: `token ${tokenId} lock is unreadable during reclamation` }
+      }
+      if (!curParsed || !Number.isInteger(curParsed.pid)) {
+        return { ok: false, code: 'lease_held', detail: `token ${tokenId} lock owner missing during reclamation` }
+      }
+      if (pidAlive(curParsed.pid)) {
         return {
           ok: false,
           code: 'lease_held',
-          detail: `token ${tokenId} lease is held by active pid ${existing.pid} (run ${existing.run_id})`,
+          detail: `token ${tokenId} lease is held by active pid ${curParsed.pid} (run ${curParsed.run_id})`,
         }
       }
-      // Atomic stale-lock reclamation: serialize reclaimers via O_EXCL reclaim lock
-      // and re-verify file identity + dead PID inside the critical section.
-      let rfd = null
+      const sameFile = Boolean(
+        staleStat && curStat
+        && staleStat.ino === curStat.ino
+        && staleStat.dev === curStat.dev
+        && rawBefore === curRaw,
+      )
+      if (!sameFile) continue
       try {
-        rfd = openSync(reclaimFile, 'wx', 0o600)
-        writeFileSync(rfd, `${JSON.stringify({ pid: process.pid, run_id: runId })}\n`, 'utf8')
-      } catch (reclaimErr) {
-        if (reclaimErr?.code === 'EEXIST') {
-          let reclaimOwner = null
-          try { reclaimOwner = JSON.parse(readFileSync(reclaimFile, 'utf8')) } catch {}
-          if (reclaimOwner && !pidAlive(reclaimOwner.pid)) {
-            try { unlinkSync(reclaimFile) } catch {}
-          }
-          continue
+        unlinkSync(lockFile)
+      } catch (unlinkErr) {
+        if (unlinkErr?.code !== 'ENOENT') {
+          return { ok: false, code: 'lease_held', detail: `stale lock could not be cleared: ${unlinkErr.message}` }
         }
-        return { ok: false, code: 'lease_held', detail: `stale lock reclamation failed: ${reclaimErr.message}` }
       }
-      try {
-        let curStat = null
-        let curRaw = null
-        let curParsed = null
-        try {
-          curStat = lstatSync(lockFile)
-          curRaw = readFileSync(lockFile, 'utf8')
-          curParsed = JSON.parse(curRaw)
-        } catch (readErr) {
-          if (readErr?.code === 'ENOENT') continue
-        }
-        if (curParsed && pidAlive(curParsed.pid)) {
-          return {
-            ok: false,
-            code: 'lease_held',
-            detail: `token ${tokenId} lease is held by active pid ${curParsed.pid} (run ${curParsed.run_id})`,
-          }
-        }
-        const sameFile = Boolean(
-          staleStat && curStat
-          && staleStat.ino === curStat.ino
-          && staleStat.dev === curStat.dev
-          && rawBefore === curRaw,
-        )
-        if (!sameFile && curRaw !== rawBefore) continue
-        try {
-          unlinkSync(lockFile)
-        } catch (unlinkErr) {
-          if (unlinkErr?.code !== 'ENOENT') {
-            return { ok: false, code: 'lease_held', detail: `stale lock could not be cleared: ${unlinkErr.message}` }
-          }
-        }
-      } finally {
-        try { closeSync(rfd) } catch {}
-        try { unlinkSync(reclaimFile) } catch {}
-      }
+    } finally {
+      try { closeSync(rfd) } catch {}
+      try { unlinkSync(reclaimFile) } catch {}
     }
   }
   return { ok: false, code: 'lease_held', detail: `token ${tokenId} lease contention` }
@@ -309,6 +325,10 @@ export function appendAgentRunEvent(repo, tokenId, eventObj) {
     prompt: eventObj.prompt ?? null,
     outcomes: eventObj.outcomes ?? null,
     artifact: eventObj.artifact ?? null,
+    artifact_hash: eventObj.artifact_hash ?? null,
+    workflow_digest: eventObj.workflow_digest ?? null,
+    review_gate_mode: eventObj.review_gate_mode ?? null,
+    review_tier: eventObj.review_tier ?? null,
     summary: eventObj.summary ?? null,
     at: eventObj.at ?? new Date().toISOString(),
   }
@@ -358,12 +378,20 @@ export function readAgentRunLedger(repo, tokenId) {
   let specHash = null
   let prompt = ''
   let lastAnswered = null
+  let workflowDigest = null
+  let reviewGateMode = null
+  let reviewTier = null
 
   for (const ev of events) {
     if (ev.workflow_id) workflowId = ev.workflow_id
     if (ev.spec_path) specPath = ev.spec_path
     if (ev.spec_hash) specHash = ev.spec_hash
     if (ev.prompt && ev.event === 'started') prompt = ev.prompt
+    if (ev.event === 'started') {
+      if (ev.workflow_digest) workflowDigest = ev.workflow_digest
+      if (ev.review_gate_mode) reviewGateMode = ev.review_gate_mode
+      if (ev.review_tier) reviewTier = ev.review_tier
+    }
 
     if (ev.event === 'started') {
       currentNode = ev.node_id
@@ -408,6 +436,7 @@ export function readAgentRunLedger(repo, tokenId) {
         prompt: ev.prompt,
         outcomes: ev.outcomes,
         artifact: ev.artifact,
+        artifact_hash: ev.artifact_hash ?? null,
       }
       currentNode = ev.node_id
     } else if (ev.event === 'human_answered') {
@@ -466,6 +495,9 @@ export function readAgentRunLedger(repo, tokenId) {
       specHash,
       prompt,
       lastAnswered,
+      workflowDigest,
+      reviewGateMode,
+      reviewTier,
     },
     reason: null,
   }
@@ -500,8 +532,46 @@ function hashGitFileList(hash, tag, workdir, nullSeparatedPaths) {
   }
 }
 
+function walkTreeEntries(rootDir) {
+  const files = []
+  const skipNames = new Set(['.git', '.tmux-teams', '.mailbox-out', 'node_modules'])
+  const walk = (dir) => {
+    let entries = []
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of entries) {
+      if (skipNames.has(entry.name)) continue
+      const abs = join(dir, entry.name)
+      const rel = relative(rootDir, abs).replace(/\\/g, '/')
+      if (entry.isSymbolicLink()) {
+        files.push({ rel, kind: 'L', abs })
+      } else if (entry.isDirectory()) {
+        files.push({ rel, kind: 'D', abs })
+        walk(abs)
+      } else if (entry.isFile()) {
+        files.push({ rel, kind: 'F', abs })
+      }
+    }
+  }
+  walk(rootDir)
+  return files
+}
+
 export function captureTreeDigest(workdir) {
-  if (!isGitRepo(workdir)) return 'non-git'
+  if (!isGitRepo(workdir)) {
+    const hash = createHash('sha256')
+    hash.update('fs-walk\0')
+    for (const item of walkTreeEntries(workdir)) {
+      hash.update(item.kind).update(':').update(item.rel).update('\0')
+      try {
+        if (item.kind === 'L') hash.update(readlinkSync(item.abs)).update('\0')
+        else if (item.kind === 'F') hash.update(readFileSync(item.abs)).update('\0')
+      } catch {
+        hash.update('E').update('\0')
+      }
+    }
+    return `sha256:${hash.digest('hex')}`
+  }
   const headRes = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: workdir, encoding: 'utf8' })
   const statusRes = spawnSync(
     'git',
@@ -622,7 +692,13 @@ export function verifyTokenWorktree(repo, tokenId) {
 export function ensureTokenWorktree(repo, tokenId, { allowReuseExisting = true } = {}) {
   assertSafeTokenId(tokenId)
   if (!isGitRepo(repo)) {
-    return { ok: true, isGit: false, workdir: repo, branch: null }
+    return {
+      ok: false,
+      isGit: false,
+      workdir: null,
+      branch: null,
+      reason: 'worktree_policy "token_isolated" requires a git repository',
+    }
   }
   const tmuxDir = join(repo, '.tmux-teams')
   const worktreesDir = join(tmuxDir, 'worktrees')
@@ -1056,6 +1132,32 @@ export function answerAgentGate(repo, {
         detail: `expected hop=${gate.hop_index} question_hash=${gate.question_hash}, got hop=${hopIndex} question_hash=${questionHash}`,
       }
     }
+    if (state.workflowDigest && wfRes.value.source_digest && state.workflowDigest !== wfRes.value.source_digest) {
+      return {
+        ok: false,
+        code: 'workflow_digest_mismatch',
+        detail: `workflow ${state.workflow_id} digest changed while waiting at human gate (expected ${state.workflowDigest}, got ${wfRes.value.source_digest})`,
+      }
+    }
+    if (gate.artifact) {
+      if (!existsSync(gate.artifact)) {
+        return {
+          ok: false,
+          code: 'artifact_hash_mismatch',
+          detail: `pending gate artifact is missing: ${gate.artifact}`,
+        }
+      }
+      if (gate.artifact_hash) {
+        const currentArtifactHash = sha256Text(readFileSync(gate.artifact, 'utf8'))
+        if (currentArtifactHash !== gate.artifact_hash) {
+          return {
+            ok: false,
+            code: 'artifact_hash_mismatch',
+            detail: `pending gate artifact modified before human answer (expected ${gate.artifact_hash}, got ${currentArtifactHash})`,
+          }
+        }
+      }
+    }
     const wf = wfRes.value.workflows[state.workflow_id]
     const node = wf?.nodes?.[gate.node_id]
     if (!node || !node.outcomes.includes(outcome)) {
@@ -1171,6 +1273,8 @@ export async function runAgentWorkflow(repo, {
 
     let state = ledger.state
     const isFreshRun = ledger.absent
+    let effectiveReviewGateMode = reviewGateMode ?? state?.reviewGateMode ?? null
+    let effectiveReviewTier = reviewTier ?? state?.reviewTier ?? null
     if (ledger.absent) {
       appendAgentRunEvent(repo, tokenId, {
         run_id: runId,
@@ -1182,20 +1286,58 @@ export async function runAgentWorkflow(repo, {
         spec_path: specPath,
         spec_hash: specHash,
         prompt: prompt || null,
+        workflow_digest: wfRes.value.source_digest ?? null,
+        review_gate_mode: reviewGateMode ?? null,
+        review_tier: reviewTier ?? null,
         actor: 'runner',
       })
       ledger = readAgentRunLedger(repo, tokenId)
       state = ledger.state
-    } else if (state.status === 'waiting_human') {
-      return {
-        ok: true,
-        status: 'waiting_human',
-        token_id: tokenId,
-        workflow_id: state.workflow_id,
-        ...state.pendingGate,
+      effectiveReviewGateMode = state.reviewGateMode ?? effectiveReviewGateMode
+      effectiveReviewTier = state.reviewTier ?? effectiveReviewTier
+    } else {
+      if (state.workflowDigest && wfRes.value.source_digest && state.workflowDigest !== wfRes.value.source_digest) {
+        const reason = `workflow ${workflowId} digest changed mid-run (expected ${state.workflowDigest}, got ${wfRes.value.source_digest})`
+        appendAgentRunEvent(repo, tokenId, {
+          run_id: runId,
+          workflow_id: workflowId,
+          hop_index: state.hopIndex,
+          node_id: state.currentNode,
+          node_type: wf.nodes[state.currentNode]?.type ?? 'terminal',
+          event: 'blocked',
+          verdict: 'workflow_digest_mismatch',
+          reason,
+        })
+        return { ok: false, status: 'blocked', code: 'workflow_digest_mismatch', token_id: tokenId, reason }
       }
-    } else if (state.status === 'completed' || state.status === 'blocked') {
-      return { ok: state.status === 'completed', status: state.status, token_id: tokenId, reason: state.blockReason }
+      if ((reviewGateMode && state.reviewGateMode && reviewGateMode !== state.reviewGateMode)
+        || (reviewTier && state.reviewTier && reviewTier !== state.reviewTier)) {
+        const reason = `review policy mismatch on resume (run pinned mode=${state.reviewGateMode || 'default'} tier=${state.reviewTier || 'default'})`
+        appendAgentRunEvent(repo, tokenId, {
+          run_id: runId,
+          workflow_id: workflowId,
+          hop_index: state.hopIndex,
+          node_id: state.currentNode,
+          node_type: wf.nodes[state.currentNode]?.type ?? 'terminal',
+          event: 'blocked',
+          verdict: 'review_policy_mismatch',
+          reason,
+        })
+        return { ok: false, status: 'blocked', code: 'review_policy_mismatch', token_id: tokenId, reason }
+      }
+      if (state.status === 'waiting_human') {
+        return {
+          ok: true,
+          status: 'waiting_human',
+          token_id: tokenId,
+          workflow_id: state.workflow_id,
+          review_gate_mode: effectiveReviewGateMode,
+          review_tier: effectiveReviewTier,
+          ...state.pendingGate,
+        }
+      } else if (state.status === 'completed' || state.status === 'blocked') {
+        return { ok: state.status === 'completed', status: state.status, token_id: tokenId, reason: state.blockReason }
+      }
     }
 
     const effectiveSpecPath = specPath ?? state.specPath
@@ -1248,26 +1390,38 @@ export async function runAgentWorkflow(repo, {
       }
     }
 
-    if (effectiveSpecPath && effectiveSpecHash) {
+    if (effectiveSpecPath && effectiveSpecHash && !executors.checkSpecPresence) {
       const checkPath = existsSync(join(workdir, effectiveSpecPath))
         ? join(workdir, effectiveSpecPath)
         : join(repo, effectiveSpecPath)
-      if (existsSync(checkPath)) {
-        const actualSpecHash = sha256Text(readFileSync(checkPath, 'utf8'))
-        if (actualSpecHash !== effectiveSpecHash) {
-          const reason = `spec ${effectiveSpecPath} hash mismatch: expected ${effectiveSpecHash}, got ${actualSpecHash}`
-          appendAgentRunEvent(repo, tokenId, {
-            run_id: runId,
-            workflow_id: workflowId,
-            hop_index: state.hopIndex,
-            node_id: state.currentNode,
-            node_type: wf.nodes[state.currentNode].type,
-            event: 'blocked',
-            verdict: 'spec_hash_mismatch',
-            reason,
-          })
-          return { ok: false, status: 'blocked', code: 'spec_hash_mismatch', token_id: tokenId, reason }
-        }
+      if (!existsSync(checkPath)) {
+        const reason = `approved spec ${effectiveSpecPath} is missing`
+        appendAgentRunEvent(repo, tokenId, {
+          run_id: runId,
+          workflow_id: workflowId,
+          hop_index: state.hopIndex,
+          node_id: state.currentNode,
+          node_type: wf.nodes[state.currentNode].type,
+          event: 'blocked',
+          verdict: 'spec_hash_mismatch',
+          reason,
+        })
+        return { ok: false, status: 'blocked', code: 'spec_hash_mismatch', token_id: tokenId, reason }
+      }
+      const actualSpecHash = sha256Text(readFileSync(checkPath, 'utf8'))
+      if (actualSpecHash !== effectiveSpecHash) {
+        const reason = `spec ${effectiveSpecPath} hash mismatch: expected ${effectiveSpecHash}, got ${actualSpecHash}`
+        appendAgentRunEvent(repo, tokenId, {
+          run_id: runId,
+          workflow_id: workflowId,
+          hop_index: state.hopIndex,
+          node_id: state.currentNode,
+          node_type: wf.nodes[state.currentNode].type,
+          event: 'blocked',
+          verdict: 'spec_hash_mismatch',
+          reason,
+        })
+        return { ok: false, status: 'blocked', code: 'spec_hash_mismatch', token_id: tokenId, reason }
       }
     }
 
@@ -1364,18 +1518,22 @@ export async function runAgentWorkflow(repo, {
           prompt: q.prompt,
           outcomes: node.outcomes,
           artifact: q.artifact ?? null,
+          artifact_hash: artifactHash,
         })
         return {
           ok: true,
           status: 'waiting_human',
           token_id: tokenId,
           workflow_id: workflowId,
+          review_gate_mode: effectiveReviewGateMode,
+          review_tier: effectiveReviewTier,
           hop_index: state.hopIndex,
           node_id: nodeId,
           question_hash: questionHash,
           prompt: q.prompt,
           outcomes: node.outcomes,
           artifact: q.artifact ?? null,
+          artifact_hash: artifactHash,
         }
       }
 
@@ -1433,7 +1591,16 @@ export async function runAgentWorkflow(repo, {
           recent_artifacts: recentOutboxes,
           diff_excerpt: diffExcerpt,
         }, null, 2), 'utf8')
-        const revRes = await execReviewGate({ repo, workdir, kind: node.kind, packetPath, tokenId, hopIndex: state.hopIndex, reviewGateMode, reviewTier })
+        const revRes = await execReviewGate({
+          repo,
+          workdir,
+          kind: node.kind,
+          packetPath,
+          tokenId,
+          hopIndex: state.hopIndex,
+          reviewGateMode: effectiveReviewGateMode,
+          reviewTier: effectiveReviewTier,
+        })
         outcome = revRes.outcome
         failureDigest = revRes.failure_digest ?? null
         const reportText = JSON.stringify(revRes.report ?? { outcome, findings: revRes.findings ?? [] }, null, 2)

@@ -172,10 +172,11 @@ test('generateDefaultWorkflow writes valid workflow.json, probes lanes without s
     const legacyGraph = join(repo, '.tmux-teams', 'graph.json')
     writeFileSync(legacyGraph, '{"legacy":"team-mode"}\n', 'utf8')
 
-    // Machine with only opencode available -> sets needsConfig + reviewGateHint, no silent strict downgrade
-    const res = generateDefaultWorkflow({
+    // Explicit strict mode with only opencode available -> sets needsConfig + reviewGateHint
+    const strictRes = generateDefaultWorkflow({
       projectRoot: repo,
       dryRun: false,
+      reviewGateMode: 'strict',
       probeLanes: () => ({
         lanes: [
           { lane: 'agy', available: false },
@@ -185,12 +186,30 @@ test('generateDefaultWorkflow writes valid workflow.json, probes lanes without s
         ],
       }),
     })
-    assert.equal(res.ok, true)
-    assert.equal(res.action, 'create')
-    assert.equal(res.hasTeamGraph, true)
-    assert.equal(res.needsConfig, true)
-    assert.match(res.reviewGateHint, /REVIEW_GATE_MODE=opencode-free/)
+    assert.equal(strictRes.ok, true)
+    assert.equal(strictRes.action, 'create')
+    assert.equal(strictRes.hasTeamGraph, true)
+    assert.equal(strictRes.needsConfig, true)
+    assert.match(strictRes.reviewGateHint, /REVIEW_GATE_MODE=opencode-free/)
     assert.equal(readFileSync(legacyGraph, 'utf8'), '{"legacy":"team-mode"}\n')
+
+    // Default tiered mode with opencode available -> ready without blocking needsConfig
+    const tieredRes = generateDefaultWorkflow({
+      projectRoot: repo,
+      dryRun: false,
+      force: true,
+      probeLanes: () => ({
+        lanes: [
+          { lane: 'agy', available: false },
+          { lane: 'claude', available: false },
+          { lane: 'codex', available: false },
+          { lane: 'opencode', available: true },
+        ],
+      }),
+    })
+    assert.equal(tieredRes.ok, true)
+    assert.equal(tieredRes.needsConfig, false)
+    assert.match(tieredRes.reviewGateHint, /Tiered default active/)
 
     const parsedWf = JSON.parse(readFileSync(join(repo, '.tmux-teams', 'workflow.json'), 'utf8'))
     assert.equal(validateAgentWorkflow(parsedWf).ok, true)

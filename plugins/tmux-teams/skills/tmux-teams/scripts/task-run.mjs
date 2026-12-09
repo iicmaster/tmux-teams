@@ -265,16 +265,30 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       }
     }
     const ledgerBefore = readAgentRunLedger(repo, opts.answer)
-    const pendingNode = ledgerBefore?.state?.pendingGate?.node_id
-    const pendingArtifact = ledgerBefore?.state?.pendingGate?.artifact
+    if (!ledgerBefore.ok || ledgerBefore.absent) {
+      return { ok: false, exitCode: 1, code: 'unknown_token', reason: ledgerBefore.reason || `token ${opts.answer} not found` }
+    }
+    const pendingGate = ledgerBefore.state?.pendingGate
+    const pendingNode = pendingGate?.node_id
+    const pendingArtifact = pendingGate?.artifact
+    const pendingArtifactHash = pendingGate?.artifact_hash
 
     let plannedSpec = null
     if (pendingNode === 'grill_gate_spec' && opts.outcome === 'approved') {
       const worktreeDir = join(repo, '.tmux-teams', 'worktrees', opts.answer)
       const targetRoot = (!opts.specOnly && existsSync(worktreeDir)) ? worktreeDir : repo
-      const draftContent = pendingArtifact && existsSync(pendingArtifact)
-        ? readFileSync(pendingArtifact, 'utf8')
-        : `# Approved Spec (${opts.answer})\n\n${opts.text || 'Approved via grill gate.'}\n`
+      let draftContent
+      if (pendingArtifact) {
+        if (!existsSync(pendingArtifact)) {
+          return { ok: false, exitCode: 1, code: 'artifact_hash_mismatch', reason: `pending gate artifact is missing: ${pendingArtifact}` }
+        }
+        draftContent = readFileSync(pendingArtifact, 'utf8')
+        if (pendingArtifactHash && sha256Text(draftContent) !== pendingArtifactHash) {
+          return { ok: false, exitCode: 1, code: 'artifact_hash_mismatch', reason: `pending gate artifact modified before human answer: ${pendingArtifact}` }
+        }
+      } else {
+        draftContent = `# Approved Spec (${opts.answer})\n\n${opts.text || 'Approved via grill gate.'}\n`
+      }
       plannedSpec = planApprovedSpec(targetRoot, {
         slugSeed: opts.prompt || ledgerBefore?.state?.prompt || opts.answer,
         content: draftContent,
@@ -324,6 +338,8 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
         specPath: persistedSpec?.specPath ?? null,
         specHash: persistedSpec?.specHash ?? null,
         autoMerge: opts.autoMerge,
+        reviewGateMode: opts.reviewGateMode ?? ledgerBefore.state?.reviewGateMode ?? null,
+        reviewTier: opts.reviewTier ?? ledgerBefore.state?.reviewTier ?? null,
         executors,
       })
       return attachNextCommand(repo, {
@@ -357,8 +373,8 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       tokenId: opts.resume,
       workflowId: ledger.state.workflow_id ?? opts.workflow,
       autoMerge: opts.autoMerge,
-      reviewGateMode: opts.reviewGateMode,
-      reviewTier: opts.reviewTier,
+      reviewGateMode: opts.reviewGateMode ?? ledger.state.reviewGateMode ?? null,
+      reviewTier: opts.reviewTier ?? ledger.state.reviewTier ?? null,
       executors,
     })
     return attachNextCommand(repo, { ok: res.ok, exitCode: res.ok ? 0 : 1, ...res })
@@ -404,9 +420,13 @@ function attachNextCommand(repo, result) {
   const defaultOutcome = Array.isArray(result.outcomes) && result.outcomes.includes('approved')
     ? 'approved'
     : (result.outcomes?.[0] ?? 'approved')
+  const policyFlags = [
+    result.review_gate_mode ? ` --review-gate-mode ${result.review_gate_mode}` : '',
+    result.review_tier ? ` --review-tier ${result.review_tier}` : '',
+  ].join('')
   return {
     ...result,
-    next_command: `node ${fileURLToPath(import.meta.url)} --project-root ${JSON.stringify(repo)} --answer ${result.token_id} --hop ${result.hop_index} --question-hash ${result.question_hash} --outcome ${defaultOutcome} --text "approved" --resume`,
+    next_command: `node ${fileURLToPath(import.meta.url)} --project-root ${JSON.stringify(repo)} --answer ${result.token_id} --hop ${result.hop_index} --question-hash ${result.question_hash} --outcome ${defaultOutcome} --text "approved" --resume${policyFlags}`,
   }
 }
 
