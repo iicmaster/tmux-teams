@@ -10,6 +10,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { AGENT_WORKFLOW_FILE, buildDefaultAgentWorkflow } from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-workflow.mjs'
+import { createReviewPlan } from '../plugins/tmux-teams/skills/party-mode/scripts/review-policy.mjs'
+import { REVIEW_PROFILES } from '../plugins/tmux-teams/skills/party-mode/scripts/review-profiles.mjs'
 import {
   acquireTokenLease,
   answerAgentGate,
@@ -870,4 +872,65 @@ test('workflow_digest, review_gate_mode, artifact_hash, and missing spec fail cl
       else process.env.REVIEW_GATE_TIER = savedTier
     }
   })
+})
+
+test('review_gate passes actual AGY worker model as primaryCandidate so tiered panel never seats AGY against itself', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runner-agy-only-'))
+  try {
+    mkdirSync(join(dir, '.tmux-teams'), { recursive: true })
+    const wf = buildDefaultAgentWorkflow({ projectId: 'agy-only-wf' })
+    for (const agent of Object.values(wf.agents)) {
+      agent.adapter = 'agy'
+      agent.model = 'gemini-pro-orchestrator-neon'
+      delete agent.reasoning_effort
+    }
+    writeFileSync(join(dir, '.tmux-teams', AGENT_WORKFLOW_FILE), JSON.stringify(wf, null, 2), 'utf8')
+    spawnSync('git', ['init', '-b', 'main'], { cwd: dir, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, encoding: 'utf8' })
+    spawnSync('git', ['config', 'user.name', 'Test User'], { cwd: dir, encoding: 'utf8' })
+    mkdirSync(join(dir, 'docs', 'specs'), { recursive: true })
+    const specRel = 'docs/specs/2026-12-09-agy-only.md'
+    const specText = '# AGY Only Spec\nMust review with non-AGY models.\n'
+    writeFileSync(join(dir, specRel), specText, 'utf8')
+    writeFileSync(join(dir, 'README.md'), 'init\n', 'utf8')
+    spawnSync('git', ['add', '-A'], { cwd: dir, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: dir, encoding: 'utf8' })
+    const specHash = `sha256:${createHash('sha256').update(specText, 'utf8').digest('hex')}`
+
+    let observedPacketPrimary = null
+    let completionReviewers = null
+    const runRes = await runAgentWorkflow(dir, {
+      tokenId: 'tok_agy_only',
+      workflowId: 'quick-fix',
+      specPath: specRel,
+      specHash,
+      reviewGateMode: 'tiered',
+      reviewTier: 'default',
+      executors: {
+        execAgent: ({ nodeId, agentSpec }) => ({
+          ok: true,
+          outbox_text: `${nodeId}\nAGENT_VERDICT: ${nodeId === 'plan' ? 'plan_ready' : 'done'}\n`,
+          verdict: nodeId === 'plan' ? 'plan_ready' : 'done',
+          receipt_identity: `${agentSpec.model} (matched)`,
+        }),
+        execCommand: () => ({ ok: true, exit_code: 0, stdout: 'ok', stderr: '' }),
+        execReviewGate: ({ packetPath, kind, reviewGateMode, reviewTier }) => {
+          if (kind === 'completion_review') {
+            const pkt = JSON.parse(readFileSync(packetPath, 'utf8'))
+            observedPacketPrimary = pkt.primary
+            const plan = createReviewPlan(pkt.primary, { policyMode: reviewGateMode, tier: reviewTier })
+            assert.equal(plan.blocked, false)
+            completionReviewers = plan.reviewers.map((id) => REVIEW_PROFILES[id]?.model)
+          }
+          return { outcome: 'pass', report: { ok: true }, findings: [] }
+        },
+      },
+    })
+    assert.equal(runRes.ok, true, runRes.reason)
+    assert.equal(observedPacketPrimary, 'gemini-pro-orchestrator-neon')
+    assert.equal(Array.isArray(completionReviewers), true)
+    assert.equal(completionReviewers.includes('gemini-pro-orchestrator-neon'), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

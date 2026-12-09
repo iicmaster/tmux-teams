@@ -1033,6 +1033,57 @@ export function parseReviewGateReport(stdout, stderr, exitStatus, kind) {
   }
 }
 
+export function resolveReviewPrimaryModel({ wf, agents, artifacts, nodeId, kind }) {
+  const modelForNode = (nId) => {
+    const nodeDef = wf?.nodes?.[nId]
+    if (!nodeDef || nodeDef.type !== 'agent') return null
+    const agentDef = agents?.[nodeDef.agent]
+    const m = typeof agentDef?.model === 'string' ? agentDef.model.trim() : ''
+    return m || null
+  }
+  const isWriteNode = (nId) => {
+    const nodeDef = wf?.nodes?.[nId]
+    if (!nodeDef || nodeDef.type !== 'agent') return false
+    return Boolean(nodeDef.write === true || agents?.[nodeDef.agent]?.capability === 'write')
+  }
+
+  const list = Array.isArray(artifacts) ? artifacts : []
+  if (kind === 'completion_review') {
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const hopNode = list[i]?.node_id
+      if (isWriteNode(hopNode)) {
+        const m = modelForNode(hopNode)
+        if (m) return m
+      }
+    }
+  }
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const hopNode = list[i]?.node_id
+    if (wf?.nodes?.[hopNode]?.type === 'agent') {
+      const m = modelForNode(hopNode)
+      if (m) return m
+    }
+  }
+  const upstreamEdges = (wf?.edges ?? []).filter((e) => e.to === nodeId)
+  for (const edge of upstreamEdges) {
+    const m = modelForNode(edge.from)
+    if (m) return m
+  }
+  if (kind === 'completion_review') {
+    for (const nId of Object.keys(wf?.nodes ?? {})) {
+      if (isWriteNode(nId)) {
+        const m = modelForNode(nId)
+        if (m) return m
+      }
+    }
+  }
+  for (const nId of Object.keys(wf?.nodes ?? {})) {
+    const m = modelForNode(nId)
+    if (m) return m
+  }
+  return null
+}
+
 function defaultExecReviewGate({ repo, workdir, kind, packetPath, reviewGateMode = null, reviewTier = null }) {
   const realGate = realpathSync(REVIEW_GATE_SCRIPT)
   const targetRepo = resolve(workdir || repo)
@@ -1611,8 +1662,28 @@ export async function runAgentWorkflow(repo, {
         outboxPath = hopOutboxPath(repo, tokenId, state.hopIndex, nodeId)
         mkdirSync(dirname(outboxPath), { recursive: true })
         const packetPath = `${outboxPath}.packet.json`
-        const primaryCandidate = Object.values(wfRes.value.agents)
-          .find((a) => a.adapter !== 'agy')?.model ?? 'claude-opus-5-5'
+        const primaryCandidate = resolveReviewPrimaryModel({
+          wf,
+          agents: wfRes.value.agents,
+          artifacts: state.artifacts,
+          nodeId,
+          kind: node.kind,
+        })
+        if (!primaryCandidate) {
+          const reason = `unable to determine primary agent model for review_gate ${nodeId}`
+          appendAgentRunEvent(repo, tokenId, {
+            run_id: runId,
+            workflow_id: workflowId,
+            hop_index: state.hopIndex,
+            node_id: nodeId,
+            node_type: 'review_gate',
+            event: 'blocked',
+            verdict: 'missing_primary_identity',
+            verdict_source: 'review_gate',
+            reason,
+          })
+          return { ok: false, status: 'blocked', code: 'missing_primary_identity', token_id: tokenId, reason }
+        }
         const specText = effectiveSpecPath && existsSync(join(workdir, effectiveSpecPath))
           ? readFileSync(join(workdir, effectiveSpecPath), 'utf8').slice(0, 8192)
           : null
