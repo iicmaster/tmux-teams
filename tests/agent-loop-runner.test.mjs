@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -557,4 +557,93 @@ test('mergeTokenWorktree stages and merges when .gitignore ignores .tmux-teams a
     assert.equal(res.merged, true)
     assert.equal(readFileSync(join(repo, 'feature.txt'), 'utf8'), 'hello\n')
   }, { initGit: true })
+})
+
+test('captureTreeDigest detects byte edits inside existing untracked and gitignored files', async () => {
+  await withTempRepo('runner-untracked-digest-', async (repo) => {
+    writeFileSync(join(repo, '.gitignore'), 'ignored.log\n', 'utf8')
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' })
+
+    writeFileSync(join(repo, 'untracked-note.txt'), 'version-1\n', 'utf8')
+    writeFileSync(join(repo, 'ignored.log'), 'log-1\n', 'utf8')
+    const d1 = captureTreeDigest(repo)
+
+    // Mutate bytes of the ALREADY untracked file (status path stays `?? untracked-note.txt`)
+    writeFileSync(join(repo, 'untracked-note.txt'), 'version-2\n', 'utf8')
+    const d2 = captureTreeDigest(repo)
+    assert.notEqual(d2, d1, 'digest must change when untracked file bytes change')
+
+    // Mutate bytes of an ignored non-runtime file
+    writeFileSync(join(repo, 'ignored.log'), 'log-2\n', 'utf8')
+    const d3 = captureTreeDigest(repo)
+    assert.notEqual(d3, d2, 'digest must change when ignored file bytes change')
+  }, { initGit: true })
+})
+
+test('ensureTokenWorktree & mergeTokenWorktree reject symlinked/foreign worktrees and stale fresh-token paths', async () => {
+  await withTempRepo('runner-wt-verify-', async (repo) => {
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' })
+
+    const outside = mkdtempSync(join(tmpdir(), 'runner-outside-'))
+    try {
+      mkdirSync(join(repo, '.tmux-teams', 'worktrees'), { recursive: true })
+      symlinkSync(outside, join(repo, '.tmux-teams', 'worktrees', 'tok_symlink'))
+      const resSym = ensureTokenWorktree(repo, 'tok_symlink')
+      assert.equal(resSym.ok, false)
+      assert.match(resSym.reason, /symlink|not a directory/)
+
+      const mergeSym = mergeTokenWorktree(repo, 'tok_symlink', { autoMerge: true })
+      assert.equal(mergeSym.ok, false)
+      assert.equal(mergeSym.code, 'unsafe_worktree')
+
+      // Stale pre-existing branch or directory must fail closed for a fresh run
+      mkdirSync(join(repo, '.tmux-teams', 'worktrees', 'tok_stale_fresh', '.git'), { recursive: true })
+      const freshFail = await runAgentWorkflow(repo, {
+        tokenId: 'tok_stale_fresh',
+        workflowId: 'quick-fix',
+      })
+      assert.equal(freshFail.ok, false)
+      assert.equal(freshFail.code, 'worktree_failed')
+    } finally {
+      rmSync(outside, { recursive: true, force: true })
+    }
+  }, { initGit: true })
+})
+
+test('runAgentWorkflow verifies specHash bytes and rejects tampered spec files', async () => {
+  await withTempRepo('runner-spechash-', async (repo) => {
+    mkdirSync(join(repo, 'docs', 'specs'), { recursive: true })
+    const specRel = 'docs/specs/my-spec.md'
+    const original = '# Spec: Tamper Check\n\n- status: todo\n'
+    writeFileSync(join(repo, specRel), original, 'utf8')
+    spawnSync('git', ['add', '-A'], { cwd: repo, encoding: 'utf8' })
+    spawnSync('git', ['commit', '-m', 'init'], { cwd: repo, encoding: 'utf8' })
+
+    // Pass a mismatched hash -> must fail closed immediately with spec_hash_mismatch
+    const res = await runAgentWorkflow(repo, {
+      tokenId: 'tok_bad_spec',
+      workflowId: 'quick-fix',
+      specPath: specRel,
+      specHash: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+    })
+    assert.equal(res.ok, false)
+    assert.equal(res.code, 'spec_hash_mismatch')
+  }, { initGit: true })
+})
+
+test('acquireTokenLease safely reclaims dead-PID stale lock and preserves live lock', async () => {
+  await withTempRepo('runner-lease-race-', async (repo) => {
+    const lockPath = join(repo, '.tmux-teams', 'agent-runs', 'tok_race.lock')
+    mkdirSync(join(repo, '.tmux-teams', 'agent-runs'), { recursive: true })
+    writeFileSync(lockPath, JSON.stringify({ pid: 99999999, run_id: 'dead-run' }), 'utf8')
+
+    const got = acquireTokenLease(repo, 'tok_race', 'live-run-1')
+    assert.equal(got.ok, true)
+    const held = acquireTokenLease(repo, 'tok_race', 'live-run-2')
+    assert.equal(held.ok, false)
+    assert.equal(held.code, 'lease_held')
+    releaseTokenLease(repo, 'tok_race', 'live-run-1')
+  })
 })

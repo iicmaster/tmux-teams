@@ -2,7 +2,9 @@
 // HTTP server endpoints, and detached server lifecycle.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -299,16 +301,20 @@ test('collectDashboardState builds 3-column Kanban (Todo specs, Doing live runs,
     const todoSpecRel = 'docs/specs/2026-12-09-todo-task.md'
     const doingSpecRel = 'docs/specs/other-in-progress.md'
     const doneSpecRel = 'docs/specs/2026-12-09-done-task.md'
+    const doingBody = '# Spec: Active Feature\n\n- status: doing\n- workflow: party-auto\n'
+    const doneBody = '# Spec: Completed Feature\n\n- status: todo\n- workflow: quick-fix\n'
+    const doingHash = `sha256:${createHash('sha256').update(doingBody, 'utf8').digest('hex')}`
+    const doneHash = `sha256:${createHash('sha256').update(doneBody, 'utf8').digest('hex')}`
     writeFileSync(join(repo, todoSpecRel), '# Spec: Build Export CSV\n\n- status: todo\n- workflow: quick-fix\n', 'utf8')
-    writeFileSync(join(repo, doingSpecRel), '# Spec: Active Feature\n\n- status: doing\n- workflow: party-auto\n', 'utf8')
-    writeFileSync(join(repo, doneSpecRel), '# Spec: Completed Feature\n\n- status: todo\n- workflow: quick-fix\n', 'utf8')
+    writeFileSync(join(repo, doingSpecRel), doingBody, 'utf8')
+    writeFileSync(join(repo, doneSpecRel), doneBody, 'utf8')
 
     // Run 1: completed task claiming doneSpecRel -> goes to Done (and removes doneSpecRel from Todo)
     const doneRes = await runAgentWorkflow(repo, {
       tokenId: 'tok_done_kanban',
       workflowId: 'quick-fix',
       specPath: doneSpecRel,
-      specHash: 'sha256:donehash',
+      specHash: doneHash,
       prompt: 'Ship completed feature',
       executors: {
         execAgent: ({ agentSpec }) => ({
@@ -328,7 +334,7 @@ test('collectDashboardState builds 3-column Kanban (Todo specs, Doing live runs,
       tokenId: 'tok_doing_kanban',
       workflowId: 'party-auto',
       specPath: doingSpecRel,
-      specHash: 'sha256:doinghash',
+      specHash: doingHash,
       prompt: 'Active feature in progress',
       executors: {
         execAgent: ({ agentSpec }) => ({
@@ -372,5 +378,90 @@ test('collectDashboardState builds 3-column Kanban (Todo specs, Doing live runs,
     assert.match(html, /class="collapsible-trigger"/)
     assert.match(html, /<dialog id="diagram-modal" class="dialog" data-size="full"/)
     assert.match(html, /id="theme-toggle-btn"/)
+  })
+})
+
+test('ensureDashboard rejects non-loopback SSRF URLs and stopDashboard refuses unverified PIDs', async () => {
+  await withTempProject('dash-security-', async (repo) => {
+    generateDefaultWorkflow({
+      projectRoot: repo,
+      dryRun: false,
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+    })
+
+    // Fake state pointing to a dummy local server whose URL is non-loopback hostname OR wrong schema/project_root
+    let hitCount = 0
+    const dummySrv = createServer((_req, res) => {
+      hitCount += 1
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, pid: process.pid, project_root: repo }))
+    })
+    await new Promise((r) => dummySrv.listen(0, '127.0.0.1', r))
+    const dummyPort = dummySrv.address().port
+    try {
+      const statePath = join(repo, '.tmux-teams', DASHBOARD_STATE_FILE)
+      mkdirSync(join(repo, '.tmux-teams'), { recursive: true })
+
+      // 1. Tampered URL using non-loopback host or credentials must NEVER be fetched and must NOT be reused
+      writeFileSync(statePath, JSON.stringify({
+        schema: 'tmux-teams.dashboard.server',
+        pid: process.pid,
+        port: dummyPort,
+        url: `http://example.com:${dummyPort}/`,
+        project_root: repo,
+      }), 'utf8')
+      const stopRes = stopDashboard(repo)
+      assert.equal(stopRes.stopped, false)
+      assert.equal(stopRes.reason, 'unverified_state')
+      assert.equal(hitCount, 0, 'must not fetch or kill non-loopback URL')
+
+      // 2. Even on loopback, mismatched health response / wrong schema fails closed without SIGTERM
+      writeFileSync(statePath, JSON.stringify({
+        schema: 'wrong.schema',
+        pid: process.pid,
+        port: dummyPort,
+        url: `http://127.0.0.1:${dummyPort}/`,
+        project_root: repo,
+      }), 'utf8')
+      const stopWrongSchema = stopDashboard(repo)
+      assert.equal(stopWrongSchema.stopped, false)
+      assert.equal(stopWrongSchema.reason, 'unverified_state')
+
+      // 3. ensureDashboard replaces invalid state cleanly without throwing or hitting non-loopback URL
+      writeFileSync(statePath, JSON.stringify({
+        schema: 'tmux-teams.dashboard.server',
+        pid: process.pid,
+        port: 9999,
+        url: 'https://192.0.2.1:9999/',
+        project_root: repo,
+      }), 'utf8')
+      const ensureRes = await ensureDashboard(repo, {
+        open: false,
+        env: { ...process.env, TMUX_TEAMS_ALLOW_TEST_DASHBOARD: '1', TMUX_TEAMS_NO_OPEN: '1' },
+      })
+      assert.equal(ensureRes.reused, false)
+      assert.notEqual(ensureRes.pid, process.pid)
+      stopDashboard(repo)
+    } finally {
+      await new Promise((r) => dummySrv.close(r))
+    }
+  })
+})
+
+test('collectDashboardState excludes unrun specs with declared_status doing/done from Kanban Todo', async () => {
+  await withTempProject('dash-spec-status-', async (repo) => {
+    generateDefaultWorkflow({
+      projectRoot: repo,
+      dryRun: false,
+      probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+    })
+    mkdirSync(join(repo, 'docs', 'specs'), { recursive: true })
+    writeFileSync(join(repo, 'docs', 'specs', '01-todo.md'), '# Spec: Should Be Todo\n\n- status: todo\n', 'utf8')
+    writeFileSync(join(repo, 'docs', 'specs', '02-doing.md'), '# Spec: Already Doing\n\n- status: doing\n', 'utf8')
+    writeFileSync(join(repo, 'docs', 'specs', '03-done.md'), '# Spec: Already Done\n\n- status: done\n', 'utf8')
+
+    const state = collectDashboardState(repo)
+    assert.deepEqual(state.kanban.todo.map((t) => t.title), ['Should Be Todo'])
+    assert.equal(state.counts.tasks_todo, 1)
   })
 })

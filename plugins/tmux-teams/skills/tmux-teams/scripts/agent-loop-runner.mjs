@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   accessSync, appendFileSync, closeSync, constants as fsConstants, copyFileSync, existsSync,
-  mkdirSync, openSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync,
+  lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -164,9 +164,10 @@ export function acquireTokenLease(repo, tokenId, runId) {
   const dir = agentRunsDir(repo)
   mkdirSync(dir, { recursive: true })
   const lockFile = agentRunLockPath(repo, tokenId)
+  const reclaimFile = `${lockFile}.reclaim`
   const payload = JSON.stringify({ pid: process.pid, run_id: runId, acquired_at: new Date().toISOString() })
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const fd = openSync(lockFile, 'wx', 0o600)
       try {
@@ -180,8 +181,12 @@ export function acquireTokenLease(repo, tokenId, runId) {
         return { ok: false, code: 'lease_error', detail: error?.message || 'failed to acquire lease' }
       }
       let existing = null
+      let staleStat = null
+      let rawBefore = null
       try {
-        existing = JSON.parse(readFileSync(lockFile, 'utf8'))
+        staleStat = lstatSync(lockFile)
+        rawBefore = readFileSync(lockFile, 'utf8')
+        existing = JSON.parse(rawBefore)
       } catch {
         existing = null
       }
@@ -192,12 +197,58 @@ export function acquireTokenLease(repo, tokenId, runId) {
           detail: `token ${tokenId} lease is held by active pid ${existing.pid} (run ${existing.run_id})`,
         }
       }
+      // Atomic stale-lock reclamation: serialize reclaimers via O_EXCL reclaim lock
+      // and re-verify file identity + dead PID inside the critical section.
+      let rfd = null
       try {
-        unlinkSync(lockFile)
-      } catch (unlinkErr) {
-        if (unlinkErr?.code !== 'ENOENT') {
-          return { ok: false, code: 'lease_held', detail: `stale lock could not be cleared: ${unlinkErr.message}` }
+        rfd = openSync(reclaimFile, 'wx', 0o600)
+        writeFileSync(rfd, `${JSON.stringify({ pid: process.pid, run_id: runId })}\n`, 'utf8')
+      } catch (reclaimErr) {
+        if (reclaimErr?.code === 'EEXIST') {
+          let reclaimOwner = null
+          try { reclaimOwner = JSON.parse(readFileSync(reclaimFile, 'utf8')) } catch {}
+          if (reclaimOwner && !pidAlive(reclaimOwner.pid)) {
+            try { unlinkSync(reclaimFile) } catch {}
+          }
+          continue
         }
+        return { ok: false, code: 'lease_held', detail: `stale lock reclamation failed: ${reclaimErr.message}` }
+      }
+      try {
+        let curStat = null
+        let curRaw = null
+        let curParsed = null
+        try {
+          curStat = lstatSync(lockFile)
+          curRaw = readFileSync(lockFile, 'utf8')
+          curParsed = JSON.parse(curRaw)
+        } catch (readErr) {
+          if (readErr?.code === 'ENOENT') continue
+        }
+        if (curParsed && pidAlive(curParsed.pid)) {
+          return {
+            ok: false,
+            code: 'lease_held',
+            detail: `token ${tokenId} lease is held by active pid ${curParsed.pid} (run ${curParsed.run_id})`,
+          }
+        }
+        const sameFile = Boolean(
+          staleStat && curStat
+          && staleStat.ino === curStat.ino
+          && staleStat.dev === curStat.dev
+          && rawBefore === curRaw,
+        )
+        if (!sameFile && curRaw !== rawBefore) continue
+        try {
+          unlinkSync(lockFile)
+        } catch (unlinkErr) {
+          if (unlinkErr?.code !== 'ENOENT') {
+            return { ok: false, code: 'lease_held', detail: `stale lock could not be cleared: ${unlinkErr.message}` }
+          }
+        }
+      } finally {
+        try { closeSync(rfd) } catch {}
+        try { unlinkSync(reclaimFile) } catch {}
       }
     }
   }
@@ -425,12 +476,36 @@ function isGitRepo(dir) {
   return res.status === 0 && res.stdout.trim() === 'true'
 }
 
+function hashGitFileList(hash, tag, workdir, nullSeparatedPaths) {
+  const paths = String(nullSeparatedPaths ?? '').split('\0').filter(Boolean).sort()
+  for (const rel of paths) {
+    if (
+      rel === '.tmux-teams' || rel.startsWith('.tmux-teams/')
+      || rel === '.mailbox-out' || rel.startsWith('.mailbox-out/')
+    ) continue
+    const abs = join(workdir, rel)
+    hash.update(tag).update(':').update(rel).update('\0')
+    try {
+      const st = lstatSync(abs)
+      if (st.isSymbolicLink()) {
+        hash.update('L:').update(readlinkSync(abs)).update('\0')
+      } else if (st.isFile()) {
+        hash.update('F:').update(readFileSync(abs)).update('\0')
+      } else if (st.isDirectory()) {
+        hash.update('D').update('\0')
+      }
+    } catch {
+      hash.update('E').update('\0')
+    }
+  }
+}
+
 export function captureTreeDigest(workdir) {
   if (!isGitRepo(workdir)) return 'non-git'
   const headRes = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: workdir, encoding: 'utf8' })
   const statusRes = spawnSync(
     'git',
-    ['status', '--porcelain', '--', '.', ':!.tmux-teams', ':!.mailbox-out'],
+    ['status', '--porcelain', '-z', '-uall', '--', '.', ':!.tmux-teams', ':!.mailbox-out'],
     { cwd: workdir, encoding: 'utf8' },
   )
   const diffRes = spawnSync(
@@ -443,27 +518,150 @@ export function captureTreeDigest(workdir) {
     ['diff', '--cached', '--', '.', ':!.tmux-teams', ':!.mailbox-out'],
     { cwd: workdir, encoding: 'utf8' },
   )
-  return sha256Text(`${headRes.stdout}\0${statusRes.stdout}\0${diffRes.stdout}\0${cachedRes.stdout}`)
+  const untrackedRes = spawnSync(
+    'git',
+    ['ls-files', '--others', '--exclude-standard', '-z', '--', '.', ':!.tmux-teams', ':!.mailbox-out'],
+    { cwd: workdir, encoding: 'utf8' },
+  )
+  const ignoredRes = spawnSync(
+    'git',
+    ['ls-files', '--others', '-i', '--exclude-standard', '-z', '--', '.', ':!.tmux-teams', ':!.mailbox-out'],
+    { cwd: workdir, encoding: 'utf8' },
+  )
+  const hash = createHash('sha256')
+  hash.update(headRes.stdout ?? '').update('\0')
+  hash.update(statusRes.stdout ?? '').update('\0')
+  hash.update(diffRes.stdout ?? '').update('\0')
+  hash.update(cachedRes.stdout ?? '').update('\0')
+  hashGitFileList(hash, 'U', workdir, untrackedRes.stdout)
+  hashGitFileList(hash, 'I', workdir, ignoredRes.stdout)
+  return `sha256:${hash.digest('hex')}`
 }
 
-export function ensureTokenWorktree(repo, tokenId) {
+function isRealDir(p) {
+  try {
+    const st = lstatSync(p)
+    return !st.isSymbolicLink() && st.isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function pathExistsOrSymlink(p) {
+  try {
+    lstatSync(p)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function verifyTokenWorktree(repo, tokenId) {
+  assertSafeTokenId(tokenId)
+  const tmuxDir = join(repo, '.tmux-teams')
+  const worktreesDir = join(tmuxDir, 'worktrees')
+  const worktreeDir = join(worktreesDir, tokenId)
+  const branch = `tmux-teams/${tokenId}`
+
+  if (pathExistsOrSymlink(tmuxDir) && !isRealDir(tmuxDir)) {
+    return { ok: false, reason: '.tmux-teams is a symlink or not a directory' }
+  }
+  if (pathExistsOrSymlink(worktreesDir) && !isRealDir(worktreesDir)) {
+    return { ok: false, reason: '.tmux-teams/worktrees is a symlink or not a directory' }
+  }
+  if (!isRealDir(worktreeDir)) {
+    return { ok: false, reason: `token worktree ${worktreeDir} is missing, a symlink, or not a directory` }
+  }
+
+  let realWt
+  let realParent
+  try {
+    realWt = realpathSync(worktreeDir)
+    realParent = realpathSync(worktreesDir)
+  } catch (err) {
+    return { ok: false, reason: `cannot resolve worktree path: ${err.message}` }
+  }
+  if (dirname(realWt) !== realParent) {
+    return { ok: false, reason: `worktree path escapes ${worktreesDir}` }
+  }
+
+  const topRes = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: realWt, encoding: 'utf8' })
+  if (topRes.status !== 0) {
+    return { ok: false, reason: `worktree is not a valid git working tree: ${topRes.stderr.trim()}` }
+  }
+  let gitTop
+  try { gitTop = realpathSync(topRes.stdout.trim()) } catch { gitTop = topRes.stdout.trim() }
+  if (gitTop !== realWt) {
+    return { ok: false, reason: `worktree root mismatch: expected ${realWt}, got ${gitTop}` }
+  }
+
+  const wtCommon = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd: realWt, encoding: 'utf8' })
+  const repoCommon = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd: repo, encoding: 'utf8' })
+  if (wtCommon.status !== 0 || repoCommon.status !== 0) {
+    return { ok: false, reason: 'cannot verify git common-dir for worktree' }
+  }
+  let wtCommonReal
+  let repoCommonReal
+  try {
+    wtCommonReal = realpathSync(resolve(realWt, wtCommon.stdout.trim()))
+    repoCommonReal = realpathSync(resolve(repo, repoCommon.stdout.trim()))
+  } catch {
+    return { ok: false, reason: 'cannot canonicalize git common-dir paths' }
+  }
+  if (wtCommonReal !== repoCommonReal) {
+    return { ok: false, reason: 'worktree belongs to a different git repository' }
+  }
+
+  const branchRes = spawnSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: realWt, encoding: 'utf8' })
+  if (branchRes.status !== 0 || branchRes.stdout.trim() !== branch) {
+    return { ok: false, reason: `worktree branch mismatch: expected ${branch}, got ${branchRes.stdout.trim() || 'unknown'}` }
+  }
+  return { ok: true, workdir: worktreeDir, branch }
+}
+
+export function ensureTokenWorktree(repo, tokenId, { allowReuseExisting = true } = {}) {
   assertSafeTokenId(tokenId)
   if (!isGitRepo(repo)) {
     return { ok: true, isGit: false, workdir: repo, branch: null }
   }
-  const worktreeDir = join(repo, '.tmux-teams', 'worktrees', tokenId)
+  const tmuxDir = join(repo, '.tmux-teams')
+  const worktreesDir = join(tmuxDir, 'worktrees')
+  const worktreeDir = join(worktreesDir, tokenId)
   const branch = `tmux-teams/${tokenId}`
-  if (existsSync(worktreeDir)) {
+
+  if (pathExistsOrSymlink(tmuxDir) && !isRealDir(tmuxDir)) {
+    return { ok: false, isGit: true, workdir: null, branch, reason: '.tmux-teams is a symlink or not a directory' }
+  }
+  if (pathExistsOrSymlink(worktreesDir) && !isRealDir(worktreesDir)) {
+    return { ok: false, isGit: true, workdir: null, branch, reason: '.tmux-teams/worktrees is a symlink or not a directory' }
+  }
+
+  if (pathExistsOrSymlink(worktreeDir)) {
+    if (!allowReuseExisting) {
+      return { ok: false, isGit: true, workdir: null, branch, reason: `worktree path already exists for fresh token ${tokenId}` }
+    }
+    const check = verifyTokenWorktree(repo, tokenId)
+    if (!check.ok) {
+      return { ok: false, isGit: true, workdir: null, branch, reason: check.reason }
+    }
     return { ok: true, isGit: true, workdir: worktreeDir, branch }
   }
+
   mkdirSync(dirname(worktreeDir), { recursive: true })
   const branchExists = spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: repo })
+  if (branchExists.status === 0 && !allowReuseExisting) {
+    return { ok: false, isGit: true, workdir: null, branch, reason: `stale branch ${branch} already exists for fresh token ${tokenId}` }
+  }
   const args = branchExists.status === 0
     ? ['worktree', 'add', worktreeDir, branch]
     : ['worktree', 'add', '-b', branch, worktreeDir, 'HEAD']
   const res = spawnSync('git', args, { cwd: repo, encoding: 'utf8' })
   if (res.status !== 0) {
     return { ok: false, isGit: true, workdir: null, branch, reason: `git worktree add failed: ${res.stderr.trim()}` }
+  }
+  const postCheck = verifyTokenWorktree(repo, tokenId)
+  if (!postCheck.ok) {
+    return { ok: false, isGit: true, workdir: null, branch, reason: postCheck.reason }
   }
   return { ok: true, isGit: true, workdir: worktreeDir, branch }
 }
@@ -482,7 +680,11 @@ export function inspectWorktreeDelivery(repo, tokenId) {
   )
   const mainDirty = mainStatus.stdout.trim().length > 0
   let diffStat = ''
-  if (existsSync(worktreeDir)) {
+  if (pathExistsOrSymlink(worktreeDir)) {
+    const verified = verifyTokenWorktree(repo, tokenId)
+    if (!verified.ok) {
+      return { ok: false, code: 'unsafe_worktree', isGit: true, main_dirty: mainDirty, branch, worktree_dir: worktreeDir, diff_stat: '', reason: verified.reason }
+    }
     const wtStatus = spawnSync('git', ['status', '--porcelain'], { cwd: worktreeDir, encoding: 'utf8' })
     const logStat = spawnSync('git', ['diff', '--stat', `HEAD..${branch}`], { cwd: repo, encoding: 'utf8' })
     diffStat = [logStat.stdout.trim(), wtStatus.stdout.trim()].filter(Boolean).join('\n')
@@ -492,8 +694,11 @@ export function inspectWorktreeDelivery(repo, tokenId) {
 
 export function mergeTokenWorktree(repo, tokenId, { autoMerge = false } = {}) {
   const info = inspectWorktreeDelivery(repo, tokenId)
+  if (!info.ok) {
+    return { ok: false, code: info.code || 'unsafe_worktree', merged: false, branch: info.branch, reason: info.reason }
+  }
   if (!info.isGit) return { ok: true, merged: false, isGit: false, reason: 'not a git repository' }
-  if (!existsSync(info.worktree_dir)) {
+  if (!pathExistsOrSymlink(info.worktree_dir)) {
     if (autoMerge && info.main_dirty) {
       return {
         ok: false,
@@ -506,7 +711,28 @@ export function mergeTokenWorktree(repo, tokenId, { autoMerge = false } = {}) {
     }
     return { ok: true, merged: false, branch: info.branch, reason: 'no isolated worktree created' }
   }
-  // Auto-commit pending non-runtime changes inside the isolated token worktree
+  if (!autoMerge) {
+    return {
+      ok: true,
+      merged: false,
+      ready_to_merge: !info.main_dirty,
+      main_dirty: info.main_dirty,
+      branch: info.branch,
+      worktree_dir: info.worktree_dir,
+      diff_stat: info.diff_stat,
+    }
+  }
+  if (info.main_dirty) {
+    return {
+      ok: false,
+      code: 'main_tree_dirty',
+      merged: false,
+      branch: info.branch,
+      diff_stat: info.diff_stat,
+      reason: 'main working tree has uncommitted changes — refusing automatic merge to protect user work',
+    }
+  }
+  // Stage and commit pending non-runtime changes inside the verified isolated worktree only when autoMerge is enabled
   const wtStatus = spawnSync(
     'git',
     ['status', '--porcelain', '-z', '-uall', '--', '.', ':!.tmux-teams', ':!.mailbox-out'],
@@ -572,16 +798,8 @@ export function mergeTokenWorktree(repo, tokenId, { autoMerge = false } = {}) {
     }
   }
   const postInfo = inspectWorktreeDelivery(repo, tokenId)
-  if (!autoMerge) {
-    return {
-      ok: true,
-      merged: false,
-      ready_to_merge: !postInfo.main_dirty,
-      main_dirty: postInfo.main_dirty,
-      branch: postInfo.branch,
-      worktree_dir: postInfo.worktree_dir,
-      diff_stat: postInfo.diff_stat,
-    }
+  if (!postInfo.ok) {
+    return { ok: false, code: postInfo.code || 'unsafe_worktree', merged: false, branch: postInfo.branch, reason: postInfo.reason }
   }
   if (postInfo.main_dirty) {
     return {
@@ -932,7 +1150,15 @@ export async function runAgentWorkflow(repo, {
   const execReviewGate = executors.execReviewGate ?? defaultExecReviewGate
   const onSpecPresence = executors.checkSpecPresence ?? (({ repo: r, workdir: wd, specPath: sp, specHash: sh }) => {
     if (!sp || !sh) return false
-    return existsSync(join(wd || r, sp)) || existsSync(join(r, sp))
+    const inWd = wd ? join(wd, sp) : null
+    const inRepo = join(r, sp)
+    const target = inWd && existsSync(inWd) ? inWd : (existsSync(inRepo) ? inRepo : null)
+    if (!target) return false
+    try {
+      return sha256Text(readFileSync(target, 'utf8')) === sh
+    } catch {
+      return false
+    }
   })
   const buildQuestion = executors.buildGateQuestion ?? (({ nodeId, node, artifacts }) => ({
     prompt: `Human decision required at ${nodeId} (${node.kind}): choose one of [${node.outcomes.join(', ')}]`,
@@ -944,6 +1170,7 @@ export async function runAgentWorkflow(repo, {
     if (!ledger.ok) return { ok: false, status: 'blocked', code: 'ledger_corrupt', reason: ledger.reason }
 
     let state = ledger.state
+    const isFreshRun = ledger.absent
     if (ledger.absent) {
       appendAgentRunEvent(repo, tokenId, {
         run_id: runId,
@@ -980,7 +1207,7 @@ export async function runAgentWorkflow(repo, {
     if (wf.worktree_policy === 'token_isolated') {
       worktreeInfo = executors.ensureWorktree
         ? executors.ensureWorktree(repo, tokenId)
-        : ensureTokenWorktree(repo, tokenId)
+        : ensureTokenWorktree(repo, tokenId, { allowReuseExisting: !isFreshRun })
       if (!worktreeInfo.ok) {
         appendAgentRunEvent(repo, tokenId, {
           run_id: runId,
@@ -995,13 +1222,51 @@ export async function runAgentWorkflow(repo, {
         return { ok: false, status: 'blocked', code: 'worktree_failed', reason: worktreeInfo.reason }
       }
       workdir = worktreeInfo.workdir
-      // Sync untracked/newly approved spec into isolated worktree so plan/dev agents can read it
+      // Verify & sync approved spec into isolated worktree using exact specHash
       if (effectiveSpecPath && workdir !== repo) {
         const srcSpec = join(repo, effectiveSpecPath)
         const dstSpec = join(workdir, effectiveSpecPath)
-        if (existsSync(srcSpec) && !existsSync(dstSpec)) {
+        if (!existsSync(dstSpec) && existsSync(srcSpec)) {
+          const srcHash = sha256Text(readFileSync(srcSpec, 'utf8'))
+          if (effectiveSpecHash && srcHash !== effectiveSpecHash) {
+            const reason = `spec ${effectiveSpecPath} hash mismatch before sync: expected ${effectiveSpecHash}, got ${srcHash}`
+            appendAgentRunEvent(repo, tokenId, {
+              run_id: runId,
+              workflow_id: workflowId,
+              hop_index: state.hopIndex,
+              node_id: state.currentNode,
+              node_type: wf.nodes[state.currentNode].type,
+              event: 'blocked',
+              verdict: 'spec_hash_mismatch',
+              reason,
+            })
+            return { ok: false, status: 'blocked', code: 'spec_hash_mismatch', token_id: tokenId, reason }
+          }
           mkdirSync(dirname(dstSpec), { recursive: true })
           copyFileSync(srcSpec, dstSpec)
+        }
+      }
+    }
+
+    if (effectiveSpecPath && effectiveSpecHash) {
+      const checkPath = existsSync(join(workdir, effectiveSpecPath))
+        ? join(workdir, effectiveSpecPath)
+        : join(repo, effectiveSpecPath)
+      if (existsSync(checkPath)) {
+        const actualSpecHash = sha256Text(readFileSync(checkPath, 'utf8'))
+        if (actualSpecHash !== effectiveSpecHash) {
+          const reason = `spec ${effectiveSpecPath} hash mismatch: expected ${effectiveSpecHash}, got ${actualSpecHash}`
+          appendAgentRunEvent(repo, tokenId, {
+            run_id: runId,
+            workflow_id: workflowId,
+            hop_index: state.hopIndex,
+            node_id: state.currentNode,
+            node_type: wf.nodes[state.currentNode].type,
+            event: 'blocked',
+            verdict: 'spec_hash_mismatch',
+            reason,
+          })
+          return { ok: false, status: 'blocked', code: 'spec_hash_mismatch', token_id: tokenId, reason }
         }
       }
     }

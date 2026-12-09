@@ -4,7 +4,7 @@
 // Shows live workflow/task run state, workflow inventory, and configured/installed
 // subagents (Persona + Skills + Scripts) across all 5 harnesses. Zero external
 // runtime dependencies: Node 20+ built-ins only.
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import {
@@ -382,7 +382,7 @@ export function collectDashboardState(projectRoot, { rosterPath = ROSTER_PATH } 
   }
   const queuedSpecs = scanQueuedSpecs(repo, { claimedPaths, claimedHashes })
   const kanban = {
-    todo: queuedSpecs,
+    todo: queuedSpecs.filter((s) => s.declared_status === 'todo'),
     doing: runs.filter((r) => r.status === 'running' || r.status === 'waiting_human' || r.status === 'blocked'),
     done: runs.filter((r) => r.status === 'completed'),
   }
@@ -1375,21 +1375,49 @@ export function openBrowserUrl(url, { platform = process.platform, run = spawn }
   }
 }
 
-async function isHealthyDashboardServer(state, expectedRepo) {
-  if (!state?.url || !pidAlive(state.pid)) return false
+function canonicalPath(p) {
   try {
-    if (realpathSync(state.project_root) !== realpathSync(expectedRepo)) return false
+    return realpathSync(p)
   } catch {
-    if (resolve(state.project_root || '') !== resolve(expectedRepo)) return false
+    return resolve(p || '')
   }
+}
+
+function parseLoopbackDashboardUrl(rawUrl, expectedPort = null) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return null
+  let parsed
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'http:') return null
+  if (parsed.username || parsed.password) return null
+  const host = parsed.hostname.toLowerCase()
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]' && host !== '::1') {
+    return null
+  }
+  const portNum = parsed.port ? Number(parsed.port) : 80
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null
+  if (expectedPort !== null && expectedPort !== undefined && portNum !== expectedPort) return null
+  return new URL('/health', parsed.origin).toString()
+}
+
+async function isHealthyDashboardServer(state, expectedRepo) {
+  if (state?.schema !== `${DASHBOARD_SCHEMA}.server` || !pidAlive(state?.pid)) return false
+  if (canonicalPath(state.project_root) !== canonicalPath(expectedRepo)) return false
+  const healthUrl = parseLoopbackDashboardUrl(state.url, state.port ?? null)
+  if (!healthUrl) return false
   try {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 600)
-    const res = await fetch(`${state.url}health`, { signal: controller.signal })
+    const res = await fetch(healthUrl, { signal: controller.signal, redirect: 'error' })
     clearTimeout(timer)
     if (!res.ok) return false
     const json = await res.json()
-    return json?.ok === true && json?.pid === state.pid
+    return json?.ok === true
+      && json?.pid === state.pid
+      && canonicalPath(json?.project_root) === canonicalPath(expectedRepo)
   } catch {
     return false
   }
@@ -1480,6 +1508,34 @@ export async function ensureDashboard(projectRoot, {
   }
 }
 
+function verifyDashboardPidSync(state, expectedRepo) {
+  if (state?.schema !== `${DASHBOARD_SCHEMA}.server`) return false
+  if (!Number.isInteger(state?.pid) || !pidAlive(state.pid)) return false
+  const expectedCanonical = canonicalPath(expectedRepo)
+  if (canonicalPath(state.project_root) !== expectedCanonical) return false
+  const healthUrl = parseLoopbackDashboardUrl(state.url, state.port ?? null)
+  if (!healthUrl) return false
+  try {
+    const probeScript = [
+      'const [u,p,r]=process.argv.slice(1);',
+      'const c=new AbortController();setTimeout(()=>c.abort(),600);',
+      'fetch(u,{signal:c.signal,redirect:"error"}).then(async res=>{',
+      'if(!res.ok)process.exit(1);',
+      'const j=await res.json();',
+      'if(j?.ok===true&&j?.pid===Number(p))console.log(j.project_root||"");else process.exit(1);',
+      '}).catch(()=>process.exit(1));',
+    ].join('')
+    const reportedRoot = execFileSync(
+      process.execPath,
+      ['-e', probeScript, healthUrl, String(state.pid)],
+      { encoding: 'utf8', timeout: 1500 },
+    ).trim()
+    return canonicalPath(reportedRoot) === expectedCanonical
+  } catch {
+    return false
+  }
+}
+
 export function stopDashboard(projectRoot) {
   const repo = resolve(projectRoot)
   const statePath = join(repo, '.tmux-teams', DASHBOARD_STATE_FILE)
@@ -1490,16 +1546,20 @@ export function stopDashboard(projectRoot) {
   try { state = JSON.parse(readFileSync(statePath, 'utf8')) } catch { state = null }
   const pid = state?.pid
   let stopped = false
-  if (Number.isInteger(pid) && pidAlive(pid)) {
+  let reason = undefined
+  if (verifyDashboardPidSync(state, repo)) {
     try {
       process.kill(pid, 'SIGTERM')
       stopped = true
     } catch {
       stopped = false
+      reason = 'kill_failed'
     }
+  } else {
+    reason = 'unverified_state'
   }
   try { rmSync(statePath, { force: true }) } catch {}
-  return { ok: true, stopped, pid: pid ?? null }
+  return { ok: true, stopped, pid: pid ?? null, ...(reason ? { reason } : {}) }
 }
 
 function invokedDirectly() {
