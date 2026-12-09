@@ -23,6 +23,7 @@ import {
   parseReviewGateReport,
   readAgentRunLedger,
   releaseTokenLease,
+  resolveReviewPrimaryModel,
   runAgentWorkflow,
   summarizeAgentRuns,
 } from '../plugins/tmux-teams/skills/tmux-teams/scripts/agent-loop-runner.mjs'
@@ -930,6 +931,41 @@ test('review_gate passes actual AGY worker model as primaryCandidate so tiered p
     assert.equal(observedPacketPrimary, 'gemini-pro-orchestrator-neon')
     assert.equal(Array.isArray(completionReviewers), true)
     assert.equal(completionReviewers.includes('gemini-pro-orchestrator-neon'), false)
+
+    // Unexecuted review_gate without executed or unambiguous predecessor fails closed (returns null)
+    const customWf = buildDefaultAgentWorkflow({ projectId: 'ambig-wf' })
+    const unexecutedCompletion = resolveReviewPrimaryModel({
+      wf: customWf.workflows['party-auto'],
+      agents: customWf.agents,
+      artifacts: [],
+      nodeId: 'completion_review',
+      kind: 'completion_review',
+    })
+    assert.equal(unexecutedCompletion, null)
+
+    const ambigEdgesWf = {
+      nodes: {
+        a1: { type: 'agent', agent: 'architect' },
+        a2: { type: 'agent', agent: 'dev' },
+        rg: { type: 'review_gate', kind: 'plan_review' },
+      },
+      edges: [
+        { from: 'a1', to: 'rg', when: 'done' },
+        { from: 'a2', to: 'rg', when: 'done' },
+      ],
+    }
+    assert.equal(
+      resolveReviewPrimaryModel({ wf: ambigEdgesWf, agents: customWf.agents, artifacts: [], nodeId: 'rg', kind: 'plan_review' }),
+      null,
+    )
+    const uniqEdgesWf = {
+      nodes: ambigEdgesWf.nodes,
+      edges: [{ from: 'a1', to: 'rg', when: 'plan_ready' }],
+    }
+    assert.equal(
+      resolveReviewPrimaryModel({ wf: uniqEdgesWf, agents: customWf.agents, artifacts: [], nodeId: 'rg', kind: 'plan_review' }),
+      customWf.agents.architect.model,
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -1044,7 +1044,8 @@ export function resolveReviewPrimaryModel({ wf, agents, artifacts, nodeId, kind 
   const isWriteNode = (nId) => {
     const nodeDef = wf?.nodes?.[nId]
     if (!nodeDef || nodeDef.type !== 'agent') return false
-    return Boolean(nodeDef.write === true || agents?.[nodeDef.agent]?.capability === 'write')
+    const agentDef = agents?.[nodeDef.agent]
+    return Boolean(nodeDef.write === true || agentDef?.execution_mode === 'write')
   }
 
   const list = Array.isArray(artifacts) ? artifacts : []
@@ -1056,7 +1057,14 @@ export function resolveReviewPrimaryModel({ wf, agents, artifacts, nodeId, kind 
         if (m) return m
       }
     }
+    const upstreamEdges = (wf?.edges ?? []).filter((e) => e.to === nodeId)
+    if (upstreamEdges.length > 0 && upstreamEdges.every((e) => isWriteNode(e.from) && Boolean(modelForNode(e.from)))) {
+      const models = new Set(upstreamEdges.map((e) => modelForNode(e.from)))
+      if (models.size === 1) return [...models][0]
+    }
+    return null
   }
+
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const hopNode = list[i]?.node_id
     if (wf?.nodes?.[hopNode]?.type === 'agent') {
@@ -1065,21 +1073,9 @@ export function resolveReviewPrimaryModel({ wf, agents, artifacts, nodeId, kind 
     }
   }
   const upstreamEdges = (wf?.edges ?? []).filter((e) => e.to === nodeId)
-  for (const edge of upstreamEdges) {
-    const m = modelForNode(edge.from)
-    if (m) return m
-  }
-  if (kind === 'completion_review') {
-    for (const nId of Object.keys(wf?.nodes ?? {})) {
-      if (isWriteNode(nId)) {
-        const m = modelForNode(nId)
-        if (m) return m
-      }
-    }
-  }
-  for (const nId of Object.keys(wf?.nodes ?? {})) {
-    const m = modelForNode(nId)
-    if (m) return m
+  if (upstreamEdges.length > 0 && upstreamEdges.every((e) => wf?.nodes?.[e.from]?.type === 'agent' && Boolean(modelForNode(e.from)))) {
+    const models = new Set(upstreamEdges.map((e) => modelForNode(e.from)))
+    if (models.size === 1) return [...models][0]
   }
   return null
 }
