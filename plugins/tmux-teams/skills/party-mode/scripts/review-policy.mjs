@@ -249,6 +249,29 @@ function excludedOpencodeSeats(primary) {
   return Object.freeze(excluded)
 }
 
+function excludedTieredSeats(primary) {
+  const excluded = new Set(excludedOpencodeSeats(primary))
+  const tokens = primaryRawTokens(primary)
+  const genericIds = new Set(['claude', 'codex', 'agy'])
+  const paidIds = new Set(
+    Object.values(TIERED_REVIEW_MATRIX).flatMap(row => Object.values(row)),
+  )
+  for (const id of paidIds) {
+    const profile = REVIEW_PROFILES[id]
+    if (!profile) continue
+    const idLower = id.toLowerCase()
+    const modelLower = String(profile.model ?? '').toLowerCase()
+    const displayLower = String(profile.displayModel ?? '').toLowerCase()
+    const matches = tokens.some(token =>
+      (modelLower && token === modelLower)
+      || (displayLower && token === displayLower)
+      || (!genericIds.has(idLower) && token === idLower),
+    )
+    if (matches) excluded.add(id)
+  }
+  return Object.freeze([...excluded])
+}
+
 export function createReviewPlan(primary, options = {}) {
   const policyMode = options?.policyMode ?? 'strict'
   if (!REVIEW_POLICY_MODES.includes(policyMode)) {
@@ -295,9 +318,50 @@ export function createReviewPlan(primary, options = {}) {
         reserve: null,
       })
     }
-    const row = TIERED_REVIEW_MATRIX[tier]
-    const reviewers = Object.freeze([row.codex, row.claude, row.agy])
-    if (!validReviewerSet(primaryFamily, reviewers, { requireAgy: false, excludedSeats: [], allowModelDistinctSameProvider: true })) {
+    const tierOrder = TIERED_WALK_ORDER[tier] ?? TIERED_WALK_ORDER.default
+    const excludedSeats = excludedTieredSeats(primary)
+    const excludedSet = new Set(excludedSeats)
+    const excludedModels = new Set(
+      excludedSeats.map(id => REVIEW_PROFILES[id]?.model).filter(Boolean),
+    )
+    const chosen = []
+    const seatedSet = new Set()
+    const seatedModels = new Set()
+    for (const col of TIERED_PROVIDERS) {
+      const candidates = [
+        ...tierOrder.map(t => TIERED_REVIEW_MATRIX[t][col]),
+        ...TIERED_PROVIDERS.filter(other => other !== col).flatMap(other =>
+          tierOrder.map(t => TIERED_REVIEW_MATRIX[t][other]),
+        ),
+        ...OPENCODE_FREE_POOL,
+      ]
+      const pick = candidates.find((id) => {
+        const model = REVIEW_PROFILES[id]?.model
+        return (
+          id
+          && model
+          && !seatedSet.has(id)
+          && !excludedSet.has(id)
+          && !seatedModels.has(model)
+          && !excludedModels.has(model)
+        )
+      })
+      if (!pick) {
+        return Object.freeze({
+          blocked: true,
+          reason: 'unable to seat three distinct tiered reviewers',
+          primaryFamily,
+          policyMode,
+          reviewers: Object.freeze([]),
+          reserve: null,
+        })
+      }
+      chosen.push(pick)
+      seatedSet.add(pick)
+      seatedModels.add(REVIEW_PROFILES[pick].model)
+    }
+    const reviewers = Object.freeze(chosen)
+    if (!validReviewerSet(primaryFamily, reviewers, { requireAgy: false, excludedSeats, allowModelDistinctSameProvider: true })) {
       return Object.freeze({
         blocked: true,
         reason: 'unable to seat three distinct tiered reviewers',
@@ -314,7 +378,7 @@ export function createReviewPlan(primary, options = {}) {
       tier,
       requireAgy: false,
       singleProviderQuorum: false,
-      excludedSeats: Object.freeze([]),
+      excludedSeats,
       reviewers,
       reserve: null,
     })
@@ -387,6 +451,9 @@ export function planFallback(plan, failedReviewer) {
     const seatedSet = new Set(remaining)
     const seatedModels = new Set(remaining.map(id => REVIEW_PROFILES[id]?.model).filter(Boolean))
     const excludedSet = new Set(plan.excludedSeats ?? [])
+    const excludedModels = new Set(
+      (plan.excludedSeats ?? []).map(id => REVIEW_PROFILES[id]?.model).filter(Boolean),
+    )
     const tierOrder = TIERED_WALK_ORDER[plan.tier ?? 'default'] ?? TIERED_WALK_ORDER.default
     const failedCol = TIERED_PROVIDER_OF[failedReviewer] ?? null
     const candidates = []
@@ -402,7 +469,8 @@ export function planFallback(plan, failedReviewer) {
       !failedSet.has(id)
       && !seatedSet.has(id)
       && !excludedSet.has(id)
-      && !seatedModels.has(REVIEW_PROFILES[id]?.model),
+      && !seatedModels.has(REVIEW_PROFILES[id]?.model)
+      && !excludedModels.has(REVIEW_PROFILES[id]?.model),
     )
     if (!replacementId) return Object.freeze({ blocked: true, reason: 'no available reserve' })
     const reviewers = Object.freeze(plan.reviewers.map(id => id === failedReviewer ? replacementId : id))

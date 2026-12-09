@@ -227,3 +227,29 @@ test('parseTaskRunArgs parses --review-gate-mode and --review-tier flags', () =>
   assert.equal(opts.reviewTier, 'top')
   assert.equal(opts.input, 'Add smoke test')
 })
+
+test('createReviewPlan in tiered mode excludes exact primary model collision while preserving same-provider distinct models', () => {
+  // Primary claude-opus-5-5 collides with default row `claude`, so it must step to claudeSonnet (and never re-seat claude on fallback)
+  const opusPlan = createReviewPlan('claude-opus-5-5', { policyMode: 'tiered', tier: 'default' })
+  assert.equal(opusPlan.blocked, false)
+  assert.deepEqual(opusPlan.reviewers, ['codexSol', 'claudeSonnet', 'agy'])
+  assert.ok(opusPlan.excludedSeats.includes('claude'))
+  const opusFallback = planFallback(opusPlan, 'claudeSonnet')
+  assert.equal(opusFallback.blocked, false)
+  assert.equal(opusFallback.replaced.replacement, 'claudeFable')
+
+  // Primary gpt-6.2-sol collides with codexSol -> steps to codex (gpt-6-luna)
+  const solPlan = createReviewPlan('gpt-6.2-sol', { policyMode: 'tiered', tier: 'default' })
+  assert.equal(solPlan.blocked, false)
+  assert.deepEqual(solPlan.reviewers, ['codex', 'claude', 'agy'])
+
+  // Primary gemini-pro-orchestrator-neon collides with agy -> steps to agyHydrogen
+  const neonPlan = createReviewPlan('gemini-pro-orchestrator-neon', { policyMode: 'tiered', tier: 'default' })
+  assert.equal(neonPlan.blocked, false)
+  assert.deepEqual(neonPlan.reviewers, ['codexSol', 'claude', 'agyHydrogen'])
+
+  // Top-tier collision on claude-fable-5-2 -> steps to claude (opus-5.5)
+  const fablePlan = createReviewPlan({ family: 'claude', model: 'claude-fable-5-2' }, { policyMode: 'tiered', tier: 'top' })
+  assert.equal(fablePlan.blocked, false)
+  assert.deepEqual(fablePlan.reviewers, ['codexAstra', 'claude', 'agyCarbon'])
+})
