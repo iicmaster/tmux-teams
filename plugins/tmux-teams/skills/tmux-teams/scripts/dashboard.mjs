@@ -324,13 +324,12 @@ function isStaleLockContent(raw, statObj) {
 
 function acquireRegistryLock(lockPath) {
   const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0)
-  const reclaimPath = `${lockPath}.reclaim`
   for (let attempt = 0; attempt < 80; attempt += 1) {
     try {
       const fd = openSync(lockPath, flags, 0o600)
       let lockIdentity
       try {
-        writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }))
+        writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now(), nonce: randomUUID() }))
         const st = fstatSync(fd)
         lockIdentity = { held: true, dev: st.dev, ino: st.ino }
       } finally {
@@ -351,12 +350,17 @@ function acquireRegistryLock(lockPath) {
         return null
       }
       if (isStaleLockContent(staleRaw, staleStat)) {
+        const staleTag = createHash('sha256')
+          .update(`${staleStat.dev}:${staleStat.ino}:${staleRaw}`)
+          .digest('hex')
+          .slice(0, 12)
+        const reclaimPath = `${lockPath}.reclaim.${staleTag}`
         let rfd = null
         let reclaimIdentity = null
         try {
           rfd = openSync(reclaimPath, flags, 0o600)
           try {
-            writeSync(rfd, JSON.stringify({ pid: process.pid, at: Date.now() }))
+            writeSync(rfd, JSON.stringify({ pid: process.pid, at: Date.now(), nonce: randomUUID() }))
             const rSt = fstatSync(rfd)
             reclaimIdentity = { dev: rSt.dev, ino: rSt.ino }
           } finally {
@@ -377,20 +381,7 @@ function acquireRegistryLock(lockPath) {
           } catch {}
           continue
         } catch (reclaimErr) {
-          if (reclaimErr?.code === 'EEXIST') {
-            try {
-              const rCur = lstatSync(reclaimPath)
-              if (!rCur.isSymbolicLink()) {
-                const rRaw = readFileSync(reclaimPath, 'utf8')
-                if (isStaleLockContent(rRaw, rCur)) {
-                  const rAgain = lstatSync(reclaimPath)
-                  if (rAgain.dev === rCur.dev && rAgain.ino === rCur.ino) {
-                    unlinkSync(reclaimPath)
-                  }
-                }
-              }
-            } catch {}
-          }
+          if (reclaimErr?.code !== 'EEXIST') return null
         } finally {
           if (rfd !== null) try { closeSync(rfd) } catch {}
           if (reclaimIdentity) {

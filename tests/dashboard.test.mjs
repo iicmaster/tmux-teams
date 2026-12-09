@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -905,7 +905,7 @@ test('concurrent registerDashboardProject processes do not lose entries and clie
       assert.ok(regAfterStale.projects[key], `missing entry after stale-lock reclaim for ${p}`)
     }
     assert.equal(existsSync(`${registryPath}.lock`), false)
-    assert.equal(existsSync(`${registryPath}.lock.reclaim`), false)
+    assert.equal(readdirSync(dirname(registryPath)).some((f) => f.includes('.lock')), false)
     if (process.platform !== 'win32') {
       assert.equal(statSync(registryPath).mode & 0o777, 0o600)
       assert.equal(statSync(dirname(registryPath)).mode & 0o777, 0o700)

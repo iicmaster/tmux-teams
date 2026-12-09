@@ -1083,7 +1083,7 @@ export function resolveReviewPrimaryModel({ wf, agents, artifacts, nodeId, kind 
 export function inferReviewPartyType({ kind, prompt = '', specPath = '', diffExcerpt = '' } = {}) {
   if (kind === 'plan_review') return 'plan_critique'
   const text = `${prompt ?? ''}\n${specPath ?? ''}\n${diffExcerpt ?? ''}`.toLowerCase()
-  if (/\b(auth|authz|oauth|token|secret|symlink|ssrf|sandbox|confinement|xss|csrf|injection|permission|security)\b/.test(text)) {
+  if (/\b(auth(?:enticat\w*|oriz\w*|n|z)?|unauthenticat\w*|unauthoriz\w*|oauth|token|secret|symlink|ssrf|sandbox|confinement|xss|csrf|injection|permission|security)\b/.test(text)) {
     return 'security_audit'
   }
   if (/\b(release|deploy|migration|rollback|ci\/cd|bump|tag|upgrade|helm|dockerfile)\b/.test(text)) {

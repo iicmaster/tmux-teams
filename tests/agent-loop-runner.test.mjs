@@ -977,6 +977,8 @@ test('review_gate passes actual AGY worker model as primaryCandidate so tiered p
     )
     assert.equal(inferReviewPartyType({ kind: 'plan_review', prompt: 'Add OAuth token auth' }), 'plan_critique')
     assert.equal(inferReviewPartyType({ kind: 'completion_review', prompt: 'Fix symlink confinement and auth token' }), 'security_audit')
+    assert.equal(inferReviewPartyType({ kind: 'completion_review', prompt: 'Review the authentication and authorization flow' }), 'security_audit')
+    assert.equal(inferReviewPartyType({ kind: 'completion_review', prompt: 'Handle unauthorized session state' }), 'security_audit')
     assert.equal(inferReviewPartyType({ kind: 'completion_review', prompt: 'Bump release version tag and CI migration' }), 'release_ops')
     assert.equal(inferReviewPartyType({ kind: 'completion_review', prompt: 'Redesign dashboard modal CSS layout' }), 'ux_product')
     assert.equal(inferReviewPartyType({ kind: 'completion_review', prompt: 'Refactor array helper' }), 'code_review')
