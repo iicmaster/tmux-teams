@@ -8,7 +8,8 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import {
-  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
+  closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readFileSync,
+  readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -312,9 +313,45 @@ export function readDashboardRegistry({ registryPath, env = process.env } = {}) 
   }
 }
 
+function acquireRegistryLock(lockPath) {
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0)
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    try {
+      const fd = openSync(lockPath, flags, 0o600)
+      try {
+        writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }))
+      } finally {
+        closeSync(fd)
+      }
+      return true
+    } catch (err) {
+      if (err?.code === 'ELOOP') return false
+      if (err?.code !== 'EEXIST') throw err
+      try {
+        const st = lstatSync(lockPath)
+        if (st.isSymbolicLink()) return false
+        let owner = null
+        try { owner = JSON.parse(readFileSync(lockPath, 'utf8')) } catch {}
+        const deadPid = Number.isInteger(owner?.pid) && !pidAlive(owner.pid)
+        const staleAge = (Number.isFinite(owner?.at) ? Date.now() - owner.at : Date.now() - st.mtimeMs) > 5000
+        if (deadPid || staleAge) {
+          try { unlinkSync(lockPath) } catch {}
+          continue
+        }
+      } catch (inspectErr) {
+        if (inspectErr?.code === 'ENOENT') continue
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
+    }
+  }
+  return false
+}
+
 export function registerDashboardProject(projectRoot, meta = {}, { registryPath, env = process.env } = {}) {
   const target = registryPath !== undefined ? (registryPath ? resolve(registryPath) : null) : resolveRegistryPath(env)
   if (!target) return null
+  let lockHeld = false
+  const lockPath = `${target}.lock`
   try {
     const parent = dirname(target)
     try {
@@ -322,6 +359,12 @@ export function registerDashboardProject(projectRoot, meta = {}, { registryPath,
     } catch {}
     mkdirSync(parent, { recursive: true })
     if (lstatSync(parent).isSymbolicLink()) return null
+    try {
+      if (lstatSync(target).isSymbolicLink()) return null
+    } catch {}
+
+    lockHeld = acquireRegistryLock(lockPath)
+    if (!lockHeld) return null
     try {
       if (lstatSync(target).isSymbolicLink()) return null
     } catch {}
@@ -354,6 +397,10 @@ export function registerDashboardProject(projectRoot, meta = {}, { registryPath,
     return entry
   } catch {
     return null
+  } finally {
+    if (lockHeld) {
+      try { unlinkSync(lockPath) } catch {}
+    }
   }
 }
 
@@ -1054,6 +1101,11 @@ a.nav-link:hover{text-decoration:underline}
   const clientScript = `
 (function(){
   const esc = (v) => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  const shellQuote = (v) => {
+    const s = String(v ?? '');
+    if (/[\x00-\x1f\x7f]/.test(s)) return null;
+    return "'" + s.replace(/'/g, "'\\u0022'\\u0022'") + "'";
+  };
   const statusClass = (s) => s === 'completed' ? 'good' : (s === 'waiting_human' || s === 'running') ? 'warn' : s === 'blocked' ? 'bad' : 'accent';
   const renderWorkflowDiagramSvg = ${renderWorkflowDiagramSvg.toString()};
   let latestState = null;
@@ -1300,9 +1352,16 @@ a.nav-link:hover{text-decoration:underline}
       : kanban.doing.map((r) => {
           const wfObj = wfById[r.workflow_id] || null;
           const hops = (r.recent_hops || []).map((h) => '<li>hop ' + esc(h.hop_index) + ' [<code>' + esc(h.node_id) + '</code>] → <strong>' + esc(h.verdict || h.event) + '</strong>' + (h.verdict_source ? ' (' + esc(h.verdict_source) + ')' : '') + (h.receipt_identity ? ' · receipt: <code>' + esc(h.receipt_identity) + '</code>' : '') + '</li>').join('');
-          const rootFlag = (r.worktree_root && r.worktree_root !== state.project_root) ? '--project-root ' + esc(JSON.stringify(r.worktree_root)) + ' ' : '';
+          const needsRootFlag = Boolean(r.worktree_root && r.worktree_root !== state.project_root);
+          const quotedRoot = needsRootFlag ? shellQuote(r.worktree_root) : '';
+          const quotedTok = shellQuote(r.token_id);
+          const quotedHash = r.pending_gate ? shellQuote(r.pending_gate.question_hash) : null;
+          const canRenderCmd = r.pending_gate && quotedTok && quotedHash && (!needsRootFlag || quotedRoot) && Number.isInteger(Number(r.pending_gate.hop_index));
+          const rootFlag = needsRootFlag && quotedRoot ? '--project-root ' + esc(quotedRoot) + ' ' : '';
           const nextCmd = r.pending_gate
-            ? '<div class="cmd-box">Gate <code>' + esc(r.pending_gate.node_id) + '</code>:<br><code>node plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs ' + rootFlag + '--answer ' + esc(r.token_id) + ' --hop ' + esc(r.pending_gate.hop_index) + ' --question-hash ' + esc(r.pending_gate.question_hash) + ' --outcome approved --text "approved" --resume</code></div>'
+            ? (canRenderCmd
+                ? '<div class="cmd-box">Gate <code>' + esc(r.pending_gate.node_id) + '</code>:<br><code>node plugins/tmux-teams/skills/tmux-teams/scripts/task-run.mjs ' + rootFlag + '--answer ' + esc(quotedTok) + ' --hop ' + esc(r.pending_gate.hop_index) + ' --question-hash ' + esc(quotedHash) + ' --outcome approved --text "approved" --resume</code></div>'
+                : '<div class="cmd-box">Gate <code>' + esc(r.pending_gate.node_id) + '</code>: copy-paste command omitted because the worktree path contains unsafe control characters.</div>')
             : '';
           const blockBox = r.block_reason ? '<div class="cmd-box">Blocked: ' + esc(r.block_reason) + '</div>' : '';
           const diagramBlock = wfObj

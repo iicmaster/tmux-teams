@@ -2,7 +2,7 @@
 // HTTP server endpoints, and detached server lifecycle.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -18,6 +18,8 @@ import {
   computeProjectKey,
   ensureDashboard,
   openBrowserUrl,
+  readDashboardRegistry,
+  registerDashboardProject,
   renderDashboardHtml,
   renderWorkflowDiagramSvg,
   resolvePrimaryProjectRoot,
@@ -830,9 +832,80 @@ test('ensureDashboard on linked git worktree reuses main project board instead o
       const wtAdd = spawnSync('git', ['-C', mainRepo, 'worktree', 'add', '-b', 'feat/primary-check', wtDir], { encoding: 'utf8' })
       assert.equal(wtAdd.status, 0, wtAdd.stderr)
       assert.equal(realpathSync(resolvePrimaryProjectRoot(wtDir)), realpathSync(mainRepo))
+
+      // Refresh primary dashboard.html when executeTaskRun executes in the linked worktree
+      generateDefaultWorkflow({
+        projectRoot: wtDir,
+        dryRun: false,
+        probeLanes: () => ({ lanes: [{ lane: 'claude', available: true }] }),
+      })
+      const snap0 = writeDashboardSnapshot(mainRepo)
+      assert.equal(snap0.state.counts.tasks_total, 0)
+      const addWt = await executeTaskRun({
+        projectRoot: wtDir,
+        add: true,
+        input: 'Linked worktree task refreshes primary snapshot',
+        workflow: 'party-auto',
+      })
+      assert.equal(addWt.ok, true)
+      const html = readFileSync(join(mainRepo, '.tmux-teams', DASHBOARD_HTML_FILE), 'utf8')
+      const m = html.match(/<script id="initial-state" type="application\/json">([\s\S]*?)<\/script>/)
+      assert.ok(m)
+      const refreshed = JSON.parse(m[1])
+      assert.equal(refreshed.counts.tasks_todo, 1)
+      assert.equal(refreshed.counts.tasks_total, 1)
     } finally {
       spawnSync('git', ['-C', mainRepo, 'worktree', 'remove', '--force', wtDir], { encoding: 'utf8' })
       rmSync(sibParent, { recursive: true, force: true })
     }
   })
+})
+
+test('concurrent registerDashboardProject processes do not lose entries and client shellQuote isolates metacharacters', async () => {
+  const rootParent = mkdtempSync(join(tmpdir(), 'dash-reg-conc-'))
+  const registryPath = join(rootParent, 'registry.json')
+  const projRoots = [0, 1, 2, 3].map((i) => {
+    const p = join(rootParent, `proj-${i}`)
+    mkdirSync(p, { recursive: true })
+    return p
+  })
+  try {
+    const modUrl = new URL('../plugins/tmux-teams/skills/tmux-teams/scripts/dashboard.mjs', import.meta.url).href
+    const procs = projRoots.map((p, idx) => new Promise((resolveExit) => {
+      const code = `import(${JSON.stringify(modUrl)}).then(m => { const res = m.registerDashboardProject(${JSON.stringify(p)}, { project_id: 'proj-${idx}' }, { registryPath: ${JSON.stringify(registryPath)} }); process.exit(res ? 0 : 1); });`
+      const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: 'ignore' })
+      child.on('exit', (codeExit) => resolveExit(codeExit))
+    }))
+    const codes = await Promise.all(procs)
+    assert.deepEqual(codes, [0, 0, 0, 0])
+
+    const reg = readDashboardRegistry({ registryPath })
+    for (const p of projRoots) {
+      const key = computeProjectKey(p)
+      assert.ok(reg.projects[key], `missing registered entry for ${p}`)
+    }
+
+    // Verify rendered client script shell-quotes worktree paths cleanly without backticks
+    const dummyHtml = renderDashboardHtml({
+      schema: 'tmux-teams.dashboard',
+      version: 1,
+      project_key: 'k',
+      project_id: 'p',
+      project_root: rootParent,
+      mode: 'agent',
+      updated_at: new Date().toISOString(),
+      counts: { workflows: 0, unique_subagents: 0, runs_total: 0, tasks_total: 0, configured_agents: 0 },
+      workflows: [],
+      configured_agents: {},
+      subagents: [],
+      projects: [],
+      runs: [],
+      kanban: { todo: [], doing: [], done: [] },
+      sibling_pages: [],
+    })
+    assert.match(dummyHtml, /const shellQuote = \(v\) =>/)
+    assert.doesNotMatch(dummyHtml, /esc\(JSON\.stringify\(r\.worktree_root\)\)/)
+  } finally {
+    rmSync(rootParent, { recursive: true, force: true })
+  }
 })

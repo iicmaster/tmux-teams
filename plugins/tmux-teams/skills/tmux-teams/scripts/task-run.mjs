@@ -18,16 +18,34 @@ import {
   runAgentWorkflow,
   verifyTokenWorktree,
 } from './agent-loop-runner.mjs'
-import { DASHBOARD_HTML_FILE, writeDashboardSnapshot } from './dashboard.mjs'
+import { DASHBOARD_HTML_FILE, resolvePrimaryProjectRoot, writeDashboardSnapshot } from './dashboard.mjs'
 import { AGENT_ID_RE } from './workflow-graph.mjs'
 
+function posixShellQuote(value) {
+  return `'${String(value ?? '').replace(/'/g, "'\"'\"'")}'`
+}
+
+function safeTokenOrShellQuote(value) {
+  const s = String(value ?? '')
+  return /^[A-Za-z0-9_.:-]+$/.test(s) ? s : posixShellQuote(s)
+}
+
 function refreshDashboardSnapshotIfPresent(repo) {
+  const candidates = [resolve(repo)]
   try {
-    if (existsSync(join(repo, '.tmux-teams', DASHBOARD_HTML_FILE))) {
-      writeDashboardSnapshot(repo)
+    const primary = resolvePrimaryProjectRoot(repo)
+    if (primary && !candidates.includes(primary)) {
+      candidates.push(primary)
     }
-  } catch {
-    // Non-fatal: dashboard refresh must never fail a task run
+  } catch {}
+  for (const target of candidates) {
+    try {
+      if (existsSync(join(target, '.tmux-teams', DASHBOARD_HTML_FILE))) {
+        writeDashboardSnapshot(target)
+      }
+    } catch {
+      // Non-fatal: dashboard refresh must never fail a task run
+    }
   }
 }
 
@@ -366,7 +384,7 @@ export async function executeTaskRun(opts, { executors = {} } = {}) {
       spec_path: saved.specPath,
       spec_hash: saved.specHash,
       note: 'Commit queued docs/specs/*.md files before running with --auto-merge (or omit --auto-merge to merge manually from tmux-teams/<token>).',
-      next_command: `node ${fileURLToPath(import.meta.url)} --project-root ${JSON.stringify(repo)} --workflow ${opts.workflow} ${JSON.stringify(saved.specPath)} --json`,
+      next_command: `node ${posixShellQuote(fileURLToPath(import.meta.url))} --project-root ${posixShellQuote(repo)} --workflow ${safeTokenOrShellQuote(opts.workflow)} ${posixShellQuote(saved.specPath)} --json`,
     }
   }
 
@@ -564,7 +582,7 @@ function attachNextCommand(repo, result) {
   ].join('')
   return {
     ...result,
-    next_command: `node ${fileURLToPath(import.meta.url)} --project-root ${JSON.stringify(repo)} --answer ${result.token_id} --hop ${result.hop_index} --question-hash ${result.question_hash} --outcome ${defaultOutcome} --text "approved" --resume${policyFlags}`,
+    next_command: `node ${posixShellQuote(fileURLToPath(import.meta.url))} --project-root ${posixShellQuote(repo)} --answer ${safeTokenOrShellQuote(result.token_id)} --hop ${result.hop_index} --question-hash ${safeTokenOrShellQuote(result.question_hash)} --outcome ${safeTokenOrShellQuote(defaultOutcome)} --text "approved" --resume${policyFlags}`,
   }
 }
 
