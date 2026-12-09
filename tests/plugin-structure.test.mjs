@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PLUGIN = join(ROOT, 'plugins/tmux-teams')
-const SKILLS = ['tmux-teams', 'tmux-teams-setup', 'party-mode', 'party-auto', 'party-advise', 'sqthink',
+const SKILLS = ['tmux-teams', 'tmux-teams-setup', 'task-run', 'task-add', 'party-mode', 'party-auto', 'party-advise', 'sqthink',
   'graph-setup', 'claude-advisor', 'codex-advisor', 'agy-advisor', 'oc-advisor', 'handoff',
   'learn', 'pm-delegation', 'test-quality', 'lane-setup', 'requirement-audit', 'release',
   'api-contract', 'api-wiki']
@@ -899,8 +899,8 @@ test('every shipped skill is named in the README, and the README names no skill 
   // written as a word.
   const WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight',
     'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen',
-    'seventeen', 'eighteen', 'nineteen', 'twenty']
-  const heading = readme.match(/^##\s*\d+\.\s*The\s+(\w+)\s+skills\s*$/m)
+    'seventeen', 'eighteen', 'nineteen', 'twenty', 'twenty-one', 'twenty-two']
+  const heading = readme.match(/^##\s*\d+\.\s*The\s+([\w-]+)\s+skills\s*$/m)
   assert.ok(heading, 'the README no longer has a "The <n> skills" heading for this test to check')
   assert.equal(heading[1], WORDS[shipped.size],
     `the README heading says "${heading[1]}" and ${shipped.size} skills ship`)

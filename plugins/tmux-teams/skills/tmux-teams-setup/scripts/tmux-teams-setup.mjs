@@ -21,6 +21,9 @@ import { buildSafePythonEnv, parsePythonVersion } from '../../tmux-teams/scripts
 import { pluginReadiness } from '../../party-mode/scripts/lane-readiness.mjs'
 import { buildProfileEnv, executablePath } from '../../party-mode/scripts/review-profiles.mjs'
 import { resolveExecutableSync } from '../../party-mode/scripts/acp-review-client.mjs'
+import { generateDefaultWorkflow, generateSubagents } from './subagent-generator.mjs'
+
+const DASHBOARD_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'tmux-teams', 'scripts', 'dashboard.mjs')
 
 export const BMAD_METHOD_SPEC = 'bmad-method@6.12.4'
 export const OPENCODE_SPEC = OPENCODE_PACKAGE_SPEC
@@ -1026,6 +1029,14 @@ function parseCliArgs(argv) {
     allowProjectParty: false,
     projectRoot: process.cwd(),
     profileOut: null,
+    scope: 'project',
+    roster: 'core',
+    harness: 'auto',
+    force: false,
+    noDashboard: false,
+    noOpen: false,
+    reviewGateMode: null,
+    verifyCommand: null,
     help: false,
   }
   while (args.length > 0) {
@@ -1036,11 +1047,19 @@ function parseCliArgs(argv) {
     else if (token === '--yes' || token === '-y') opts.yes = true
     else if (token === '--with-profile') opts.withProfile = true
     else if (token === '--allow-project-party') opts.allowProjectParty = true
-    else if (token === '--project-root' || token === '--profile-out') {
+    else if (token === '--force') opts.force = true
+    else if (token === '--no-dashboard') opts.noDashboard = true
+    else if (token === '--no-open') opts.noOpen = true
+    else if (token === '--project-root' || token === '--profile-out' || token === '--scope' || token === '--roster' || token === '--harness' || token === '--review-gate-mode' || token === '--verify-command') {
       const value = args.shift()
       if (typeof value !== 'string' || !value || value.startsWith('-')) return { error: `missing value for ${token}` }
       if (token === '--project-root') opts.projectRoot = value
-      else opts.profileOut = value
+      else if (token === '--profile-out') opts.profileOut = value
+      else if (token === '--scope') opts.scope = value
+      else if (token === '--roster') opts.roster = value
+      else if (token === '--harness') opts.harness = value
+      else if (token === '--review-gate-mode') opts.reviewGateMode = value
+      else opts.verifyCommand = value.trim().split(/\s+/).filter(Boolean)
     } else {
       return { error: `unknown option: ${token}` }
     }
@@ -1072,6 +1091,30 @@ function formatCheckText(report) {
   return lines.join('\n')
 }
 
+function defaultLaunchDashboard(projectRoot, { open = true, env = process.env } = {}) {
+  const args = [DASHBOARD_SCRIPT, 'open', projectRoot, '--json']
+  if (!open) args.push('--no-open')
+  const res = spawnSync(process.execPath, args, {
+    cwd: projectRoot,
+    env,
+    encoding: 'utf8',
+  })
+  if (res.status !== 0) {
+    return {
+      ok: false,
+      mode: 'unavailable',
+      url: null,
+      opened: false,
+      reason: res.stderr?.trim() || `dashboard exited ${res.status}`,
+    }
+  }
+  try {
+    return JSON.parse(res.stdout)
+  } catch {
+    return { ok: true, mode: 'unknown', url: null, opened: false }
+  }
+}
+
 export function main(argv, {
   env = process.env,
   out = console.log,
@@ -1079,10 +1122,12 @@ export function main(argv, {
   run = spawnSync,
   copyDir = cpSync,
   inspectCache = inspectOpencodeCache,
+  probeLanes = null,
+  launchDashboard = defaultLaunchDashboard,
   pluginRoot = PLUGIN_ROOT,
 } = {}) {
   const parsed = parseCliArgs(argv)
-  const usage = 'usage: node tmux-teams-setup.mjs [check|install|plugin-status] [--json] [--dry-run] [--yes] [--with-profile] [--project-root <dir>]'
+  const usage = 'usage: node tmux-teams-setup.mjs [check|install|plugin-status|setup-agents|setup-workflow|bootstrap] [--json] [--dry-run] [--yes] [--with-profile] [--scope project|global] [--roster core|full] [--harness auto|claude,zcode,codex,opencode,agy] [--force] [--no-dashboard] [--no-open] [--project-root <dir>]'
   if (parsed.error) {
     err(parsed.error)
     err(usage)
@@ -1155,6 +1200,98 @@ export function main(argv, {
       out(`tmux-teams-setup install FAILED (code: ${result.code}${result.failedStep ? `, step: ${result.failedStep}` : ''}; applied: ${result.applied.join(', ') || 'none'})`)
     }
     return result.ok ? 0 : 2
+  }
+  if (parsed.cmd === 'setup-agents' || parsed.cmd === 'setup-workflow' || parsed.cmd === 'bootstrap') {
+    if (isUnsafeProjectRoot(parsed.projectRoot, { env, pluginRoot })) {
+      const failure = { ok: false, code: 'unsafe_project_root', message: SETUP_PROBLEMS.unsafe_project_root }
+      out(parsed.json ? JSON.stringify(failure, null, 2) : `unsafe_project_root: ${failure.message}`)
+      return 2
+    }
+    const dryRun = parsed.dryRun || !parsed.yes
+    try {
+      const maybeLaunch = () => (
+        !dryRun && !parsed.noDashboard
+          ? launchDashboard(parsed.projectRoot, { open: !parsed.noOpen, env })
+          : null
+      )
+      if (parsed.cmd === 'setup-agents') {
+        const agents = generateSubagents({
+          projectRoot: parsed.projectRoot,
+          scope: parsed.scope,
+          roster: parsed.roster,
+          harnesses: parsed.harness,
+          dryRun,
+          force: parsed.force,
+          env,
+        })
+        const dashboard = maybeLaunch()
+        const payload = dashboard ? { ...agents, dashboard } : agents
+        out(parsed.json ? JSON.stringify(payload, null, 2) : [
+          `setup-agents (${dryRun ? 'dry-run' : 'applied'}): harnesses=[${agents.harnesses.join(', ')}] actions=${agents.actions.length}`,
+          ...(dashboard ? [`dashboard : ${dashboard.url || dashboard.htmlPath || 'snapshot'} (${dashboard.opened ? 'opened' : dashboard.mode})`] : []),
+        ].join('\n'))
+        return 0
+      }
+      if (parsed.cmd === 'setup-workflow') {
+        const workflow = generateDefaultWorkflow({
+          projectRoot: parsed.projectRoot,
+          dryRun,
+          force: parsed.force,
+          probeLanes,
+          reviewGateMode: parsed.reviewGateMode,
+          verifyCommand: parsed.verifyCommand,
+          env,
+        })
+        const dashboard = maybeLaunch()
+        const payload = dashboard ? { ...workflow, dashboard } : workflow
+        out(parsed.json ? JSON.stringify(payload, null, 2) : [
+          `setup-workflow (${dryRun ? 'dry-run' : 'applied'}): action=${workflow.action} needsConfig=${workflow.needsConfig}`,
+          ...(dashboard ? [`dashboard : ${dashboard.url || dashboard.htmlPath || 'snapshot'} (${dashboard.opened ? 'opened' : dashboard.mode})`] : []),
+        ].join('\n'))
+        return 0
+      }
+      const report = checkSetup({
+        projectRoot: parsed.projectRoot,
+        env,
+        run,
+        pluginRoot,
+        inspectCache,
+        allowProjectParty: parsed.allowProjectParty,
+        verifyBinary: false,
+      })
+      const agents = generateSubagents({
+        projectRoot: parsed.projectRoot,
+        scope: parsed.scope,
+        roster: parsed.roster,
+        harnesses: parsed.harness,
+        dryRun,
+        force: parsed.force,
+        env,
+      })
+      const workflow = generateDefaultWorkflow({
+        projectRoot: parsed.projectRoot,
+        dryRun,
+        force: parsed.force,
+        probeLanes,
+        reviewGateMode: parsed.reviewGateMode,
+        verifyCommand: parsed.verifyCommand,
+        env,
+      })
+      const dashboard = maybeLaunch()
+      const bundle = { ok: true, dryRun, check: report, agents, workflow, ...(dashboard ? { dashboard } : {}) }
+      out(parsed.json ? JSON.stringify(bundle, null, 2) : [
+        `tmux-teams-setup bootstrap (${dryRun ? 'dry-run' : 'applied'})`,
+        `  harnesses : ${agents.harnesses.join(', ')} (${agents.actions.length} agent files)`,
+        `  workflow  : ${workflow.action} (${workflow.workflowPath})`,
+        ...(dashboard ? [`  dashboard : ${dashboard.url || dashboard.htmlPath || 'snapshot'} (${dashboard.opened ? 'opened' : dashboard.mode})`] : []),
+        ...(workflow.notes.map((n) => `  note      : ${n}`)),
+      ].join('\n'))
+      return 0
+    } catch (error) {
+      if (parsed.json) out(JSON.stringify({ ok: false, reason: error.message }, null, 2))
+      else err(error.message)
+      return 2
+    }
   }
   err(`unknown command: ${parsed.cmd}`)
   err(usage)

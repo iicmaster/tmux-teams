@@ -45,9 +45,23 @@ node <skill-root>/scripts/tmux-teams-setup.mjs install --yes --with-profile --pr
 
 # 4. Inspect bundled version vs ~/.claude, ~/.codex, ~/.zcode, ~/.gemini caches
 node <skill-root>/scripts/tmux-teams-setup.mjs plugin-status --json
+
+# 5. Generate BMAD subagents (Persona + Skills & Scripts across claude, zcode, codex, opencode, agy)
+#    + default workflow.json + auto-open Live Dashboard (on --yes)
+#    Default: --scope project --roster core --harness auto --dry-run
+node <skill-root>/scripts/tmux-teams-setup.mjs bootstrap --project-root <repo>
+node <skill-root>/scripts/tmux-teams-setup.mjs bootstrap --yes --project-root <repo>
+node <skill-root>/scripts/tmux-teams-setup.mjs bootstrap --yes --no-open --project-root <repo>
+node <skill-root>/scripts/tmux-teams-setup.mjs bootstrap --yes --no-dashboard --project-root <repo>
+node <skill-root>/scripts/tmux-teams-setup.mjs setup-agents --yes --scope project --roster core --harness auto --project-root <repo>
+node <skill-root>/scripts/tmux-teams-setup.mjs setup-workflow --yes --project-root <repo>
+
+# 6. Manage the Live Dashboard manually (`status`, workflow/subagent counts, live runs)
+node <plugin-root>/skills/tmux-teams/scripts/dashboard.mjs open <repo>
+node <plugin-root>/skills/tmux-teams/scripts/dashboard.mjs stop <repo>
 ```
 
-If `--dry-run` and `--yes` are passed together, `--dry-run` always wins.
+If `--dry-run` and `--yes` are passed together, `--dry-run` always wins. When `bootstrap --yes`, `setup-agents --yes`, or `setup-workflow --yes` applies changes without `--no-dashboard`, it writes `.tmux-teams/dashboard.html`, starts a detached local Live Dashboard server (`.tmux-teams/dashboard.json`), and opens it automatically in the browser (pass `--no-open` or set `TMUX_TEAMS_NO_OPEN=1` to suppress browser launch, or `--no-dashboard` / `TMUX_TEAMS_NO_DASHBOARD=1` to skip server launch).
 
 ## Out-of-the-Box Free `party-auto`
 
