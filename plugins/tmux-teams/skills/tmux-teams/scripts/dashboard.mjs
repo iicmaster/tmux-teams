@@ -8,7 +8,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import {
-  closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readFileSync,
+  closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync,
   readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
@@ -313,44 +313,105 @@ export function readDashboardRegistry({ registryPath, env = process.env } = {}) 
   }
 }
 
+function isStaleLockContent(raw, statObj) {
+  let owner = null
+  try { owner = JSON.parse(raw) } catch {}
+  const deadPid = Number.isInteger(owner?.pid) && !pidAlive(owner.pid)
+  const staleAge = (Number.isFinite(owner?.at) ? Date.now() - owner.at : Date.now() - statObj.mtimeMs) > 5000
+  return deadPid || staleAge
+}
+
 function acquireRegistryLock(lockPath) {
   const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0)
-  for (let attempt = 0; attempt < 60; attempt += 1) {
+  const reclaimPath = `${lockPath}.reclaim`
+  for (let attempt = 0; attempt < 80; attempt += 1) {
     try {
       const fd = openSync(lockPath, flags, 0o600)
+      let lockIdentity
       try {
         writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }))
+        const st = fstatSync(fd)
+        lockIdentity = { held: true, dev: st.dev, ino: st.ino }
       } finally {
         closeSync(fd)
       }
-      return true
+      return lockIdentity
     } catch (err) {
-      if (err?.code === 'ELOOP') return false
+      if (err?.code === 'ELOOP') return null
       if (err?.code !== 'EEXIST') throw err
+      let staleStat
+      let staleRaw
       try {
-        const st = lstatSync(lockPath)
-        if (st.isSymbolicLink()) return false
-        let owner = null
-        try { owner = JSON.parse(readFileSync(lockPath, 'utf8')) } catch {}
-        const deadPid = Number.isInteger(owner?.pid) && !pidAlive(owner.pid)
-        const staleAge = (Number.isFinite(owner?.at) ? Date.now() - owner.at : Date.now() - st.mtimeMs) > 5000
-        if (deadPid || staleAge) {
-          try { unlinkSync(lockPath) } catch {}
-          continue
-        }
+        staleStat = lstatSync(lockPath)
+        if (staleStat.isSymbolicLink()) return null
+        staleRaw = readFileSync(lockPath, 'utf8')
       } catch (inspectErr) {
         if (inspectErr?.code === 'ENOENT') continue
+        return null
+      }
+      if (isStaleLockContent(staleRaw, staleStat)) {
+        let rfd = null
+        let reclaimIdentity = null
+        try {
+          rfd = openSync(reclaimPath, flags, 0o600)
+          try {
+            writeSync(rfd, JSON.stringify({ pid: process.pid, at: Date.now() }))
+            const rSt = fstatSync(rfd)
+            reclaimIdentity = { dev: rSt.dev, ino: rSt.ino }
+          } finally {
+            closeSync(rfd)
+            rfd = null
+          }
+          try {
+            const curStat = lstatSync(lockPath)
+            const curRaw = readFileSync(lockPath, 'utf8')
+            if (
+              !curStat.isSymbolicLink()
+              && curStat.dev === staleStat.dev
+              && curStat.ino === staleStat.ino
+              && curRaw === staleRaw
+            ) {
+              unlinkSync(lockPath)
+            }
+          } catch {}
+          continue
+        } catch (reclaimErr) {
+          if (reclaimErr?.code === 'EEXIST') {
+            try {
+              const rCur = lstatSync(reclaimPath)
+              if (!rCur.isSymbolicLink()) {
+                const rRaw = readFileSync(reclaimPath, 'utf8')
+                if (isStaleLockContent(rRaw, rCur)) {
+                  const rAgain = lstatSync(reclaimPath)
+                  if (rAgain.dev === rCur.dev && rAgain.ino === rCur.ino) {
+                    unlinkSync(reclaimPath)
+                  }
+                }
+              }
+            } catch {}
+          }
+        } finally {
+          if (rfd !== null) try { closeSync(rfd) } catch {}
+          if (reclaimIdentity) {
+            try {
+              const rEnd = lstatSync(reclaimPath)
+              if (!rEnd.isSymbolicLink() && rEnd.dev === reclaimIdentity.dev && rEnd.ino === reclaimIdentity.ino) {
+                unlinkSync(reclaimPath)
+              }
+            } catch {}
+          }
+        }
       }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
     }
   }
-  return false
+  return null
 }
 
 export function registerDashboardProject(projectRoot, meta = {}, { registryPath, env = process.env } = {}) {
   const target = registryPath !== undefined ? (registryPath ? resolve(registryPath) : null) : resolveRegistryPath(env)
   if (!target) return null
-  let lockHeld = false
+  let lock = null
   const lockPath = `${target}.lock`
   try {
     const parent = dirname(target)
@@ -363,8 +424,8 @@ export function registerDashboardProject(projectRoot, meta = {}, { registryPath,
       if (lstatSync(target).isSymbolicLink()) return null
     } catch {}
 
-    lockHeld = acquireRegistryLock(lockPath)
-    if (!lockHeld) return null
+    lock = acquireRegistryLock(lockPath)
+    if (!lock?.held) return null
     try {
       if (lstatSync(target).isSymbolicLink()) return null
     } catch {}
@@ -398,8 +459,13 @@ export function registerDashboardProject(projectRoot, meta = {}, { registryPath,
   } catch {
     return null
   } finally {
-    if (lockHeld) {
-      try { unlinkSync(lockPath) } catch {}
+    if (lock?.held) {
+      try {
+        const endStat = lstatSync(lockPath)
+        if (!endStat.isSymbolicLink() && endStat.dev === lock.dev && endStat.ino === lock.ino) {
+          unlinkSync(lockPath)
+        }
+      } catch {}
     }
   }
 }

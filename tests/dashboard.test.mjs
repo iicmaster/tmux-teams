@@ -885,6 +885,28 @@ test('concurrent registerDashboardProject processes do not lose entries and clie
       assert.ok(reg.projects[key], `missing registered entry for ${p}`)
     }
 
+    // Competing stale-lock reclaimers: seed dead PID lock and spawn 4 concurrent writers
+    const staleRoots = [4, 5, 6, 7].map((i) => {
+      const p = join(rootParent, `proj-${i}`)
+      mkdirSync(p, { recursive: true })
+      return p
+    })
+    writeFileSync(`${registryPath}.lock`, JSON.stringify({ pid: 99999999, at: Date.now() - 60000 }), 'utf8')
+    const staleProcs = staleRoots.map((p, idx) => new Promise((resolveExit) => {
+      const code = `import(${JSON.stringify(modUrl)}).then(m => { const res = m.registerDashboardProject(${JSON.stringify(p)}, { project_id: 'proj-stale-${idx}' }, { registryPath: ${JSON.stringify(registryPath)} }); process.exit(res ? 0 : 1); });`
+      const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: 'ignore' })
+      child.on('exit', (codeExit) => resolveExit(codeExit))
+    }))
+    const staleCodes = await Promise.all(staleProcs)
+    assert.deepEqual(staleCodes, [0, 0, 0, 0])
+    const regAfterStale = readDashboardRegistry({ registryPath })
+    for (const p of [...projRoots, ...staleRoots]) {
+      const key = computeProjectKey(p)
+      assert.ok(regAfterStale.projects[key], `missing entry after stale-lock reclaim for ${p}`)
+    }
+    assert.equal(existsSync(`${registryPath}.lock`), false)
+    assert.equal(existsSync(`${registryPath}.lock.reclaim`), false)
+
     // Verify rendered client script shell-quotes worktree paths cleanly without backticks
     const dummyHtml = renderDashboardHtml({
       schema: 'tmux-teams.dashboard',
