@@ -216,7 +216,7 @@ claude-shaped subset too: measured the same day, the gateway serves
 below as the superset, not the settable list. The prohibition guard applies
 before all of this: `ag/gemini-3.1-pro-high` sits on the router but is neither
 advertised nor permitted (Gemini 3.1 is banned; Codex below its version floor
-— `sol`/`astra` `< 6.2`, `terra` `< 6.1`, `luna` `< 6` — and `fable` `< 5.2`
+— `sol` `< 6.2`, `astra` `< 6.3`, `terra` `< 6.1`, `luna` `< 6` — and `fable` `< 5.2`
 including bare `fable` are retired on every tmux-teams route since 2026-11-19),
 and the companion exits 2 on them whatever the router serves. (`claude-gpt-6.1-sol`
 above is a dated 2026-10-26 router-advertised id, not a claim that it is still

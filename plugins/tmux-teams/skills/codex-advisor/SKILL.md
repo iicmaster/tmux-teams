@@ -24,7 +24,7 @@ dispatch before prompt delivery rather than answering from a cheaper seat.
 
 ```
 $codex-advisor              # default seat: gpt-6.2-sol[ultra]
-$codex-advisor astra        # gpt-6.2-astra[ultra]
+$codex-advisor astra        # gpt-6.3-astra[ultra]
 $codex-advisor luna         # gpt-6-luna[max]
 $codex-advisor sol          # gpt-6.2-sol[ultra]
 ```
@@ -32,27 +32,28 @@ $codex-advisor sol          # gpt-6.2-sol[ultra]
 | `<model>` | dispatches | effort |
 |---|---|---|
 | *(omitted)* | `gpt-6.2-sol` | `ultra` |
-| `astra` | `gpt-6.2-astra` | `ultra` |
+| `astra` | `gpt-6.3-astra` | `ultra` |
 | `luna` | `gpt-6-luna` | `max` |
 | `sol` | `gpt-6.2-sol` | `ultra` |
 
-A bare short name is accepted and expanded; the full model id (`gpt-6.2-*`,
-`gpt-6-*`) is what
+A bare short name is accepted and expanded; the full model id (`gpt-6.3-*`,
+`gpt-6.2-*`, `gpt-6-*`) is what
 reaches the adapter and what the receipt must show. Any other name is a usage
 error — **do not pass a model through unrecognised**, because an unknown value
 either fails the dispatch or silently seats something nobody chose.
 
-**Retired generations (Master 2026-11-19):** every pre-6.2 `sol`/`astra` id —
-`gpt-6-sol`, `gpt-6.0-sol`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6.0-astra`,
-`gpt-6.1-astra` and their suffixed/separator forms — is refused on request,
-expectation, and observed identity on every tmux-teams route.
+**Retired generations (Master 2026-11-19; astra 6.3 2026-12-12):** every pre-6.2 `sol` id
+(`gpt-6-sol`, `gpt-6.0-sol`, `gpt-6.1-sol`) and pre-6.3 `astra` id (`gpt-6-astra`,
+`gpt-6.0-astra`, `gpt-6.1-astra`, `gpt-6.2-astra`) and their suffixed/separator forms
+is refused on request, expectation, and observed identity on every tmux-teams route.
 
 **The lock is a version floor per family, not a list of names** (Master,
 2026-11-19). A release at or above its floor passes even when this plugin has
-never heard of it (a future `gpt-6.3-astra` or `gpt-7-sol` needs no plugin
+never heard of it (a future `gpt-6.4-astra` or `gpt-7-sol` needs no plugin
 change); anything below is refused:
 
-- `sol` / `astra`: `6.2` or newer
+- `sol`: `6.2` or newer
+- `astra`: `6.3` or newer
 - `terra`: `6.1` or newer (no `terra` seat is offered here; the floor only
   decides what a hand-typed id may reach)
 - `luna`: `6` or newer
@@ -181,7 +182,7 @@ answer is a failed consultation — say so rather than passing it on.
 2. **Dispatch**, selecting and verifying the identity in one step. Derive `<model>`
    and `<effort>` from the chosen seat:
    - default (omitted) or `sol` -> `<model>` is `gpt-6.2-sol`, `<effort>` is `ultra`
-   - `astra` -> `<model>` is `gpt-6.2-astra`, `<effort>` is `ultra`
+   - `astra` -> `<model>` is `gpt-6.3-astra`, `<effort>` is `ultra`
    - `luna` -> `<model>` is `gpt-6-luna`, `<effort>` is `max`
 
    ```bash
@@ -243,7 +244,7 @@ answer is a failed consultation — say so rather than passing it on.
    than speaking ACP.
 
    The receipt should read `effective_identity: <model>[<effort>]` (`gpt-6.2-sol[ultra]`,
-   `gpt-6.2-astra[ultra]`, or `gpt-6-luna[max]`),
+   `gpt-6.3-astra[ultra]`, or `gpt-6-luna[max]`),
    `identity_status: matched`. If the installed ACP agent does not advertise
    the requested model/effort, the adapter fails closed before the prompt.
 

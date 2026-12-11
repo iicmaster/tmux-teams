@@ -97,7 +97,7 @@ test('every declared lane is listed, and the list is pinned rather than derived 
     ['claudeFable', 'claude', 'anthropic', 'claude-fable-5-2'],
     ['claudeSonnet', 'claude', 'anthropic', 'claude-sonnet-5-5'],
     ['codex', 'openai', 'openai', 'gpt-6-luna'],
-    ['codexAstra', 'openai', 'openai', 'gpt-6.2-astra'],
+    ['codexAstra', 'openai', 'openai', 'gpt-6.3-astra'],
     ['codexSol', 'openai', 'openai', 'gpt-6.2-sol'],
     ['deepseek', 'deepseek', 'qwen', 'deepseek-v4-flash-0731'],
     ['kimi', 'kimi', 'kimi', 'opus'],

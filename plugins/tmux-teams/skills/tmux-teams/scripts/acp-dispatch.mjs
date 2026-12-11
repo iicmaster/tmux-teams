@@ -712,15 +712,15 @@ export function pidAlive(pid) {
 // VERSION FLOOR per family (Master, 2026-11-19): a release at or above the
 // floor passes even when this plugin has never heard of it, anything below is
 // refused. Floors: fable 5.2 (bare `fable` with no version is refused), Codex
-// sol/astra 6.2, terra 6.1, luna 6. Raising a floor means editing the digits
+// sol 6.2, astra 6.3, terra 6.1, luna 6. Raising a floor means editing the digits
 // in all three copies together.
-const PROHIBITED_MODEL = /(?:^|[^0-9a-z])(?:(?:gemini[-_ ]?3[-_.]1|gpt[-_ ]?(?:0*[0-5](?:[-_.][0-9]+)*[-_. ]?(?:sol|astra|terra|luna)|0*6(?:[-_. ]0*[01](?:[-_.][0-9]+)*)?[-_. ]?(?:sol|astra)|0*6(?:[-_. ]0+(?:[-_.][0-9]+)*)?[-_. ]?terra))(?:[^0-9]|$)|fable(?![a-z])(?![-_. ]?(?:0*5[-_. ]?(?!(?:19|20)[0-9]{6}(?![0-9]))0*(?:[2-9]|[1-9][0-9]+)(?![0-9])|(?!(?:19|20)[0-9]{6}(?![0-9]))0*(?:[6-9]|[1-9][0-9]+)(?![0-9]))))/i
+const PROHIBITED_MODEL = /(?:^|[^0-9a-z])(?:(?:gemini[-_ ]?3[-_.]1|gpt[-_ ]?(?:0*[0-5](?:[-_.][0-9]+)*[-_. ]?(?:sol|astra|terra|luna)|0*6(?:[-_. ]0*[01](?:[-_.][0-9]+)*)?[-_. ]?sol|0*6(?:[-_. ]0*[0-2](?:[-_.][0-9]+)*)?[-_. ]?astra|0*6(?:[-_. ]0+(?:[-_.][0-9]+)*)?[-_. ]?terra))(?:[^0-9]|$)|fable(?![a-z])(?![-_. ]?(?:0*5[-_. ]?(?!(?:19|20)[0-9]{6}(?![0-9]))0*(?:[2-9]|[1-9][0-9]+)(?![0-9])|(?!(?:19|20)[0-9]{6}(?![0-9]))0*(?:[6-9]|[1-9][0-9]+)(?![0-9]))))/i
 const INHERIT_ACCOUNT_DEFAULT = 'inherit-account-default'
 
 function assertPermittedModel(value, name) {
   if (typeof value === 'string' && PROHIBITED_MODEL.test(value)) {
     throw Object.assign(
-      new Error(`${name}: prohibited model on tmux-teams routes (Gemini 3.1 is banned; Codex below its version floor is retired — sol/astra need 6.2 or newer, terra 6.1 or newer, luna 6 or newer; fable older than 5.2 is retired — fable-5.2 or newer may be dispatched), got ${value}`),
+      new Error(`${name}: prohibited model on tmux-teams routes (Gemini 3.1 is banned; Codex below its version floor is retired — sol needs 6.2 or newer, astra 6.3 or newer, terra 6.1 or newer, luna 6 or newer; fable older than 5.2 is retired — fable-5.2 or newer may be dispatched), got ${value}`),
       { code: 'prohibited_model' },
     )
   }

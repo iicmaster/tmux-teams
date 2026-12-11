@@ -55,7 +55,7 @@ choosing work. Detailed dated incident logs and historical measurements live in
 - **Always pin AGY explicitly:** Pass both `ACP_MODEL` and `ACP_EXPECT_MODEL`,
   and verify `identity_status: matched` in the receipt.
 - **Version floors (fail closed):**
-  Floors: fable `5.2` (bare `fable` refused), Codex sol/astra `6.2`, terra `6.1`, luna `6`;
+  Floors: fable `5.2` (bare `fable` refused), Codex sol `6.2`, astra `6.3`, terra `6.1`, luna `6`;
   Gemini 3.1 stays banned. Raising a floor requires editing all three copies together
   (`plugins/tmux-teams/skills/party-mode/scripts/review-profiles.mjs`,
   `plugins/tmux-teams/skills/tmux-teams/scripts/acp-dispatch.mjs`,

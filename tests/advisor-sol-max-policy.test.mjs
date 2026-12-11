@@ -13,21 +13,22 @@ test('codex-advisor documents model effort tiers and derived dispatch', () => {
   assert.doesNotMatch(skill, /gpt-5/);
   assert.match(skill, /\| `luna` \| `gpt-6-luna` \| `max` \|/);
   assert.doesNotMatch(skill, /gpt-6-luna\[ultra\]/);
-  assert.match(skill, /\| `astra` \| `gpt-6\.2-astra` \| `ultra` \|/);
+  assert.match(skill, /\| `astra` \| `gpt-6\.3-astra` \| `ultra` \|/);
   assert.match(skill, /ACP_MODEL="<model>"[\s\S]*ACP_REASONING_EFFORT="<effort>"[\s\S]*ACP_EXPECT_REASONING_EFFORT="<effort>"/);
   assert.match(skill, /gpt-6\.2-sol\[ultra\]/);
   const lines = skill.split('\n')
   const noteStart = lines.findIndex(line => line.startsWith('**Retired generations'))
   assert.notEqual(noteStart, -1, 'the retired-generations note is missing')
-  const noteLines = new Set([noteStart, noteStart + 1, noteStart + 2])
-  const oldId = /gpt-6(?:[._-]?[01])?[._-]?(?:sol|astra)/
+  const noteLines = new Set([noteStart, noteStart + 1, noteStart + 2, noteStart + 3])
+  const oldId = /gpt-6(?:(?:[._-]?[01])?[._-]?sol|(?:[._-]?[0-2])?[._-]?astra)/
   for (const [index, line] of lines.entries()) {
     if (oldId.test(line)) assert.ok(noteLines.has(index), `retired id outside the note at line ${index + 1}: ${line}`)
   }
-  assert.match(lines[noteStart + 2] ?? '', /gpt-6\.1-astra/, 'the retired note lost its astra entry')
-  assert.match(skill, /every pre-6\.2 `sol`\/`astra` id/);
-  // Master, 2026-11-19: the lock is a per-family version floor.
-  assert.match(skill, /- `sol` \/ `astra`: `6\.2` or newer/);
+  assert.match(lines[noteStart + 2] ?? '', /gpt-6\.2-astra/, 'the retired note lost its astra entry')
+  assert.match(skill, /every pre-6\.2 `sol` id[\s\S]*pre-6\.3 `astra` id/);
+  // Master, 2026-11-19: the lock is a per-family version floor (astra raised to 6.3 on 2026-12-12).
+  assert.match(skill, /- `sol`: `6\.2` or newer/);
+  assert.match(skill, /- `astra`: `6\.3` or newer/);
   assert.match(skill, /- `terra`: `6\.1` or newer/);
   assert.match(skill, /- `luna`: `6` or newer/);
   assert.match(skill, /- `fable` \(Claude routes\): `5\.2` or newer/);
@@ -70,7 +71,7 @@ test('CLAUDE.md and tmux-teams SKILL.md document the Neon orchestrator default f
   assert.match(claudeMd, /\*\*Every AGY role defaults to `gemini-pro-orchestrator-neon`\*\*/);
   assert.match(claudeMd, /thinker\/advisor\/review gate fall back to\s+`gemini-4-hydrogen-xhigh` and workers to `gemini-4-hydrogen-medium`/);
   assert.match(claudeMd, /gemini-pro-orchestrator-argon/);
-  assert.match(claudeMd, /Floors: fable `5\.2` \(bare `fable` refused\), Codex sol\/astra\s+`6\.2`, terra `6\.1`, luna `6`/);
+  assert.match(claudeMd, /Floors: fable `5\.2` \(bare `fable` refused\), Codex sol `6\.2`, astra `6\.3`, terra `6\.1`, luna `6`/);
   assert.match(tmuxSkill, /Default for EVERY role \(worker \/ execution, thinker \/ evaluator, `\$agy-advisor`\):\s+`gemini-pro-orchestrator-neon`/);
   assert.match(tmuxSkill, /worker →\s+`gemini-4-hydrogen-medium`, thinker \/ evaluator \/ advisor \/ review gate →\s+`gemini-4-hydrogen-xhigh`/);
 });
