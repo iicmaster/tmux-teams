@@ -44,10 +44,11 @@ const object = (entries) => Object.fromEntries(entries)
 test('Gemini 3.1 and every model below its family version floor is refused; at or above the floor passes', () => {
   for (const name of [
     'gemini-3.1-pro-high', 'gemini-3.1-pro', 'Gemini 3.1', 'agy/gemini_3.1-flash', 'gemini-3-1-pro-high',
-    // Master, 2026-11-19: version floor — sol/astra >= 6.2, terra >= 6.1, luna >= 6.
+    // Version floor: sol >= 6.2, astra >= 6.3, terra >= 6.1, luna >= 6.
     'gpt-6-sol', 'GPT-6-SOL', 'gpt-6-sol-fast', 'gpt-6.0-sol', 'gpt-6.1-sol',
     'gpt-6_1_sol', 'gpt-6.1-sol[ultra]', 'gpt-6.1.0-sol', 'gpt-6.0.1-sol', 'gpt-6.01-sol', 'gpt-06.1-sol',
     'gpt-6-astra', 'gpt-6.1-astra', 'gpt-6-1-astra', 'GPT-6.1-ASTRA', 'gpt-06.01-astra',
+    'gpt-6.2-astra', 'gpt-6.2.0-astra', 'gpt-06.02-astra', 'gpt-6_2_astra', 'GPT-6.2-ASTRA', 'gpt-6.2-astra[ultra]',
     'gpt-6.1.sol', 'gpt-6.astra', 'gpt-6_1_astra',
     'gpt-5.5-sol', 'gpt-5-sol', 'gpt-6-terra', 'gpt-6.0-terra', 'gpt-6.00-terra', 'gpt-6.0.1-terra', 'gpt-5.9-terra', 'gpt-5-luna', 'gpt-5.1.2-luna', 'gpt-05.9-luna',
     // fable floor 5.2; bare alias, separator-less, and dated pre-5.2 ids are refused.
@@ -64,7 +65,7 @@ test('Gemini 3.1 and every model below its family version floor is refused; at o
     'gemini-4-neon-high', 'gemini-4-neon-xhigh',
     'gemini-3.8-flash-high', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-low',
     'gemini-3.6-flash-high', 'gemini-3.10-pro', 'gpt-6-luna', 'gpt-6.2-sol',
-    'gpt-6.2-astra', 'gpt-6.2-sol[ultra]', 'gpt-6.3-astra', 'gpt-6.10-sol', 'gpt-6.10-astra', 'gpt-6.100-sol', 'gpt-7-sol', 'gpt-61-sol',
+    'gpt-6.2-sol[ultra]', 'gpt-6.3-astra', 'gpt-6.3-astra[ultra]', 'gpt-6.03-astra', 'gpt-6.10-sol', 'gpt-6.10-astra', 'gpt-6.20-astra', 'gpt-6.100-sol', 'gpt-7-sol', 'gpt-7-astra', 'gpt-61-sol',
     'gpt-6.1-terra', 'gpt-6.10-terra', 'gpt-60-terra', 'gpt-6-luna[max]',
     'fable-5.2', 'fable-5.02', 'fable-05.2', 'claude-fable-5-2[1m]', 'claude-fable-5-2-20261119', 'fable-5.10', 'fable-5.100', 'fable-6', 'fable-06', 'fable-100', 'fabled', null,
   ]) {

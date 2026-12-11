@@ -46,7 +46,7 @@ node <plugin-root>/skills/tmux-teams/scripts/dashboard.mjs open <repo>
 ## Rules
 
 - **Default 3-model review gate (`REVIEW_GATE_MODE=tiered`):** starts with `sol + neon + opus` (`codexSol`, `agy`, `claude` via `REVIEW_GATE_TIER=default`) and walks the paid 3×3 matrix before using OpenCode free models:
-  - **Top (`top`):** `astra` (`gpt-6.2-astra`) · `carbon` (`gemini-4-carbon-high`) · `fable` (`claude-fable-5-2`)
+  - **Top (`top`):** `astra` (`gpt-6.3-astra`) · `carbon` (`gemini-4-carbon-high`) · `fable` (`claude-fable-5-2`)
   - **Default (`default`, best value):** `sol` (`gpt-6.2-sol`) · `neon` (`gemini-pro-orchestrator-neon`) · `opus` (`claude-opus-5-5`)
   - **Base (`base`):** `luna` (`gpt-6-luna`) · `hydrogen` (`gemini-4-hydrogen-xhigh`) · `sonnet` (`claude-sonnet-5-5`)
   - On lane failure, downgrades/substitutes within the same provider first (`default -> base -> top`), then mixes across remaining paid seats in the matrix to hold 3 distinct models, and only pulls from `opencode` free models (`deepseek -> inkling -> mimo -> ...`) when the paid matrix cannot supply 3 distinct seats.

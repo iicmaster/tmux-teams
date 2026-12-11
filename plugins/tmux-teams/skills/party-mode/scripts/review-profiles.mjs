@@ -397,13 +397,13 @@ export const REVIEW_PROFILES = freeze({
     },
   },
   codexAstra: {
-    id: 'codexAstra', provider: 'openai', family: 'openai', model: 'gpt-6.2-astra',
-    displayModel: 'openai/gpt-6.2-astra',
+    id: 'codexAstra', provider: 'openai', family: 'openai', model: 'gpt-6.3-astra',
+    displayModel: 'openai/gpt-6.3-astra',
     reviewMode: 'plan',
     command: ['npx', '-y', '@agentclientprotocol/codex-acp@2.7.0'],
     adapterPackage: '@agentclientprotocol/codex-acp@2.7.0',
     config: {
-      model: 'gpt-6.2-astra',
+      model: 'gpt-6.3-astra',
       reasoning_effort: 'ultra',
       mode: 'read-only',
       collaboration_mode: 'plan',
@@ -433,11 +433,12 @@ export const REVIEW_PROFILES = freeze({
 //      value was correct, and nothing compared either against the rule.
 //   2. Master, 2026-11-19: a VERSION FLOOR per family instead of a denylist.
 //      A release at or above its floor passes even when this plugin has never
-//      heard of it (`fable-5.10`, `gpt-6.3-astra`, `gpt-7-sol`); anything
+//      heard of it (`fable-5.10`, `gpt-6.4-astra`, `gpt-7-sol`); anything
 //      below is refused, with any of the established separators and suffixes
 //      (`gpt-6.1-sol-fast`, `gpt-6-astra[max]`, `claude-fable-5[1m]`).
 //        fable          >= 5.2   (bare `fable` with no version is refused)
-//        gpt sol/astra  >= 6.2
+//        gpt sol        >= 6.2
+//        gpt astra      >= 6.3
 //        gpt terra      >= 6.1
 //        gpt luna       >= 6
 //      To raise a floor, edit its digits here AND in the two copies in
@@ -445,7 +446,7 @@ export const REVIEW_PROFILES = freeze({
 //      three character-identical. Gemini generations are named after elements
 //      and do not order numerically, so no Gemini floor exists beyond 3.1.
 // This throws at import.
-const PROHIBITED_MODEL = /(?:^|[^0-9a-z])(?:(?:gemini[-_ ]?3[-_.]1|gpt[-_ ]?(?:0*[0-5](?:[-_.][0-9]+)*[-_. ]?(?:sol|astra|terra|luna)|0*6(?:[-_. ]0*[01](?:[-_.][0-9]+)*)?[-_. ]?(?:sol|astra)|0*6(?:[-_. ]0+(?:[-_.][0-9]+)*)?[-_. ]?terra))(?:[^0-9]|$)|fable(?![a-z])(?![-_. ]?(?:0*5[-_. ]?(?!(?:19|20)[0-9]{6}(?![0-9]))0*(?:[2-9]|[1-9][0-9]+)(?![0-9])|(?!(?:19|20)[0-9]{6}(?![0-9]))0*(?:[6-9]|[1-9][0-9]+)(?![0-9]))))/i
+const PROHIBITED_MODEL = /(?:^|[^0-9a-z])(?:(?:gemini[-_ ]?3[-_.]1|gpt[-_ ]?(?:0*[0-5](?:[-_.][0-9]+)*[-_. ]?(?:sol|astra|terra|luna)|0*6(?:[-_. ]0*[01](?:[-_.][0-9]+)*)?[-_. ]?sol|0*6(?:[-_. ]0*[0-2](?:[-_.][0-9]+)*)?[-_. ]?astra|0*6(?:[-_. ]0+(?:[-_.][0-9]+)*)?[-_. ]?terra))(?:[^0-9]|$)|fable(?![a-z])(?![-_. ]?(?:0*5[-_. ]?(?!(?:19|20)[0-9]{6}(?![0-9]))0*(?:[2-9]|[1-9][0-9]+)(?![0-9])|(?!(?:19|20)[0-9]{6}(?![0-9]))0*(?:[6-9]|[1-9][0-9]+)(?![0-9]))))/i
 
 export function isProhibitedModel(model) {
   return typeof model === 'string' && PROHIBITED_MODEL.test(model)
@@ -454,7 +455,7 @@ export function isProhibitedModel(model) {
 /** Reject a prohibited reviewer model rather than quietly running it. */
 export function assertPermittedModel(model, where) {
   if (isProhibitedModel(model)) {
-    throw new Error(`${where}: prohibited model on tmux-teams review routes (Gemini 3.1 is banned; Codex below its version floor is retired — sol/astra need 6.2 or newer, terra 6.1 or newer, luna 6 or newer; fable older than 5.2 is retired — fable-5.2 or newer may be dispatched), got ${model}`)
+    throw new Error(`${where}: prohibited model on tmux-teams review routes (Gemini 3.1 is banned; Codex below its version floor is retired — sol needs 6.2 or newer, astra 6.3 or newer, terra 6.1 or newer, luna 6 or newer; fable older than 5.2 is retired — fable-5.2 or newer may be dispatched), got ${model}`)
   }
   return model
 }

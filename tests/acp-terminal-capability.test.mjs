@@ -744,10 +744,18 @@ test('a session reporting the RETIRED gpt-6-sol is refused the same way, while i
   const retired = runCompanion('task-term-retired-sol', { MOCK_MODEL: 'gpt-6-sol' })
   assert.notEqual(retired.status, 0,
     `a session reporting retired gpt-6-sol must not be treated as a clean dispatch; stderr:\n${retired.stderr}`)
-  assert.match(retired.stderr, /Codex below its version floor is retired — sol\/astra need 6\.2 or newer/,
+  assert.match(retired.stderr, /Codex below its version floor is retired — sol needs 6\.2 or newer, astra 6\.3 or newer/,
     `expected the refusal to name the successor; stderr:\n${retired.stderr}`)
   assert.ok(!retired.requests.some((entry) => entry.method === 'session/prompt'),
     'the turn proceeded on the retired model instead of being refused before session/prompt')
+
+  const retiredAstra = runCompanion('task-term-retired-astra', { MOCK_MODEL: 'gpt-6.2-astra' })
+  assert.notEqual(retiredAstra.status, 0,
+    `a session reporting retired gpt-6.2-astra must not be treated as a clean dispatch; stderr:\n${retiredAstra.stderr}`)
+  assert.match(retiredAstra.stderr, /Codex below its version floor is retired — sol needs 6\.2 or newer, astra 6\.3 or newer/,
+    `expected the refusal to name the astra floor; stderr:\n${retiredAstra.stderr}`)
+  assert.ok(!retiredAstra.requests.some((entry) => entry.method === 'session/prompt'),
+    'the turn proceeded on retired gpt-6.2-astra instead of being refused before session/prompt')
 
   const current = runCompanion('task-term-current-sol', { MOCK_MODEL: 'gpt-6.2-sol' })
   // Positive guard, not a substring absence: the refusal wording changed once
@@ -759,4 +767,12 @@ test('a session reporting the RETIRED gpt-6-sol is refused the same way, while i
     'the successor never reached session/prompt — a refusal here reads as success to the old substring check')
   assert.ok(!current.stderr.includes('prohibited'),
     `the successor was caught by the prohibition guard; stderr:\n${current.stderr}`)
+
+  const currentAstra = runCompanion('task-term-current-astra', { MOCK_MODEL: 'gpt-6.3-astra' })
+  assert.equal(currentAstra.status, 0,
+    `gpt-6.3-astra must dispatch cleanly; stderr:\n${currentAstra.stderr}`)
+  assert.ok(currentAstra.requests.some((entry) => entry.method === 'session/prompt'),
+    'gpt-6.3-astra never reached session/prompt')
+  assert.ok(!currentAstra.stderr.includes('prohibited'),
+    `gpt-6.3-astra was caught by the prohibition guard; stderr:\n${currentAstra.stderr}`)
 })
