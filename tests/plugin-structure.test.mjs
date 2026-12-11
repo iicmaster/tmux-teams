@@ -16,7 +16,7 @@ const SKILLS = ['tmux-teams', 'tmux-teams-setup', 'task-run', 'task-add', 'party
   'graph-setup', 'claude-advisor', 'codex-advisor', 'agy-advisor', 'oc-advisor', 'handoff',
   'learn', 'pm-delegation', 'test-quality', 'lane-setup', 'requirement-audit', 'release',
   'api-contract', 'api-wiki']
-const RELEASE_VERSION = '0.62.0'
+const RELEASE_VERSION = '0.63.0'
 // The Stage 1 CLI entry points went on 2026-07-29 and the rest of the phase
 // subsystem — nine scripts, its gate, its store and its exporter — went on
 // 2026-08-02. The note that used to stand here said deleting the remainder
