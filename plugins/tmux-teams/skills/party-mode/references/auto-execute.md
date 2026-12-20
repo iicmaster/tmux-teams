@@ -30,7 +30,7 @@ Never run `git add` to snapshot or diff untracked files.
 Dispatch execution agents in concurrent batches only when their write scopes do not conflict:
 
 - **Codex workers:** `gpt-6.2-sol` at `ultra` reasoning effort (Frontier always; never Spark or inherited defaults).
-- **AGY workers:** `gemini-pro-orchestrator-neon` (or `gemini-4-hydrogen-medium` only when `node <plugin-root>/skills/tmux-teams/scripts/agy-seat-fallback.mjs default worker` reports Neon absent), passing both `ACP_MODEL` and `ACP_EXPECT_MODEL` explicitly (`agy >= 1.5.8`).
+- **AGY workers:** `gemini-pro-orchestrator-neon` (or `gemini-helium-medium` only when `node <plugin-root>/skills/tmux-teams/scripts/agy-seat-fallback.mjs default worker` reports Neon absent), passing both `ACP_MODEL` and `ACP_EXPECT_MODEL` explicitly (`agy >= 1.5.8`).
 - **Claude workers:** Opus at maximum reasoning effort.
 - **Other runtimes:** closest fast execution model when selection is available.
 

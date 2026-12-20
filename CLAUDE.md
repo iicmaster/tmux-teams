@@ -47,16 +47,16 @@ choosing work. Detailed dated incident logs and historical measurements live in
 - **Every AGY role defaults to `gemini-pro-orchestrator-neon`** (orchestrator,
   thinker, reviewer, advisor, worker/execution). Only when `agy models` succeeds
   and omits it do thinker/advisor/review gate fall back to
-  `gemini-4-hydrogen-xhigh` and workers to `gemini-4-hydrogen-medium` (unreadable
+  `gemini-helium-xhigh` and workers to `gemini-helium-medium` (unreadable
   list keeps Neon and fails closed; named seats and `lanes.json` overrides are
   never resolved over). Supported Gemini families include
-  `gemini-4-{neon,carbon,argon,hydrogen}-*`, `gemini-pro-orchestrator`,
+  `gemini-4-{neon,carbon,argon}-*`, `gemini-helium-*`, `gemini-pro-orchestrator`,
   `gemini-pro-orchestrator-argon`, and `gemini-3.8-flash-*`.
 - **Always pin AGY explicitly:** Pass both `ACP_MODEL` and `ACP_EXPECT_MODEL`,
   and verify `identity_status: matched` in the receipt.
 - **Version floors (fail closed):**
   Floors: fable `5.2` (bare `fable` refused), Codex sol `6.2`, astra `6.3`, terra `6.1`, luna `6`;
-  Gemini 3.1 stays banned. Raising a floor requires editing all three copies together
+  Gemini 3.1 and Gemini Hydrogen stay banned. Raising a floor requires editing all three copies together
   (`plugins/tmux-teams/skills/party-mode/scripts/review-profiles.mjs`,
   `plugins/tmux-teams/skills/tmux-teams/scripts/acp-dispatch.mjs`,
   `plugins/tmux-teams/skills/tmux-teams/scripts/acp-companion.mjs`).

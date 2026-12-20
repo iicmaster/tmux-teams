@@ -508,20 +508,20 @@ test('the runner says which model each dispatch will ask for', () => {
   // Non-AGY sentinel stays empty, while AGY sentinel/empty throws pre-spawn and refuses to spawn.
   assert.throws(() => modelEnv(INHERIT_ACCOUNT_DEFAULT, 'agy'), { code: 'unpinned_agy_identity' })
   assert.throws(() => modelEnv('', 'agy'), { code: 'unpinned_agy_identity' })
-  assert.deepEqual(modelEnv('gemini-4-hydrogen-high', 'agy'), {
-    ACP_MODEL: 'gemini-4-hydrogen-high',
-    ACP_EXPECT_MODEL: 'gemini-4-hydrogen-high',
+  assert.deepEqual(modelEnv('gemini-helium-high', 'agy'), {
+    ACP_MODEL: 'gemini-helium-high',
+    ACP_EXPECT_MODEL: 'gemini-helium-high',
   })
 
   // Unvalidated in-memory graph route with AGY sentinel still fails closed via disk/graph edge:
   // explicit AGY seat sends ACP_MODEL + ACP_EXPECT_MODEL cleanly through real tick() spawnFn.
   const agyExplicitDir = repoWith({
     graph: {
-      ...graphDecl({ model: 'gemini-4-hydrogen-high', pmModel: 'gemini-4-carbon-high' }),
+      ...graphDecl({ model: 'gemini-helium-high', pmModel: 'gemini-4-carbon-high' }),
       outer_controller_adapter: 'agy',
       teams: [
-        { ...team('build', 'gemini-4-hydrogen-high'), adapters: { dispatcher: 'agy', worker: 'agy', evaluator: 'agy' } },
-        team('test', 'gemini-4-hydrogen-high'),
+        { ...team('build', 'gemini-helium-high'), adapters: { dispatcher: 'agy', worker: 'agy', evaluator: 'agy' } },
+        team('test', 'gemini-helium-high'),
         team('control', 'gemini-4-carbon-high', ['pm']),
       ],
     },
@@ -535,8 +535,8 @@ test('the runner says which model each dispatch will ask for', () => {
   const agyWorkerCall = agyCalls.find((call) => call.env.ACP_AGENT_ID === 'build_w1')
   assert.ok(agyWorkerCall)
   assert.equal(agyWorkerCall.args[1], 'agy')
-  assert.equal(agyWorkerCall.env.ACP_MODEL, 'gemini-4-hydrogen-high')
-  assert.equal(agyWorkerCall.env.ACP_EXPECT_MODEL, 'gemini-4-hydrogen-high')
+  assert.equal(agyWorkerCall.env.ACP_MODEL, 'gemini-helium-high')
+  assert.equal(agyWorkerCall.env.ACP_EXPECT_MODEL, 'gemini-helium-high')
 
   // Graph declaring an AGY sentinel is refused by validateWorkflowGraph and tick() spawns nothing.
   const sentinelRaw = {

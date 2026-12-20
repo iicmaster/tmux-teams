@@ -64,10 +64,11 @@ test('fallbackSeat returns null for every seat and non-string input after shared
     'gemini-4-argon-high',
     'gemini-4-argon-medium',
     'gemini-4-argon-low',
-    'gemini-4-hydrogen-xhigh',
+    'gemini-helium-xhigh',
+    'gemini-helium-high',
+    'gemini-helium-medium',
+    'gemini-helium-low',
     'gemini-4-hydrogen-high',
-    'gemini-4-hydrogen-medium',
-    'gemini-4-hydrogen-low',
     'gemini-pro-orchestrator',
     'gemini-pro-orchestrator-argon',
     'gemini-3.8-flash-high',
@@ -191,7 +192,7 @@ test('the SKILL.md documents shared-quota retirement and rate-limit diagnosis in
 });
 
 test('CLI: seat refuses with exit 2 after shared-quota retirement', () => {
-  for (const candidate of ['gemini-4-carbon-high', 'gemini-4-argon-high', 'gemini-4-hydrogen-high', 'gemini-3.8-flash-high']) {
+  for (const candidate of ['gemini-4-carbon-high', 'gemini-4-argon-high', 'gemini-helium-high', 'gemini-3.8-flash-high']) {
     const seat = spawnSync(process.execPath, [SCRIPT, 'seat', candidate], { encoding: 'utf8' });
     assert.equal(seat.status, 2);
     assert.match(seat.stderr, /no fallback exists/);
@@ -243,7 +244,7 @@ const runDefault = (home, role) => spawnSync(process.execPath, [SCRIPT, 'default
   { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: home } });
 
 test('CLI: default prints the Neon orchestrator when agy models lists it', () => {
-  const home = fakeAgyHome(`printf 'gemini-4-hydrogen-xhigh        Gemini 4 Hydrogen (XHigh)\\ngemini-pro-orchestrator-neon   Orchestrator (Neon)\\n'`);
+  const home = fakeAgyHome(`printf 'gemini-helium-xhigh        Gemini Helium (XHigh)\\ngemini-pro-orchestrator-neon   Orchestrator (Neon)\\n'`);
   for (const role of ['thinker', 'worker']) {
     const r = runDefault(home, role);
     assert.equal(r.status, 0, r.stderr);
@@ -253,16 +254,16 @@ test('CLI: default prints the Neon orchestrator when agy models lists it', () =>
 });
 
 test('CLI: default falls back per role when the list was read and lacks Neon, and says why on stderr', () => {
-  const home = fakeAgyHome(`printf 'gemini-4-hydrogen-xhigh        Gemini 4 Hydrogen (XHigh)\\ngemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)\\n'`);
+  const home = fakeAgyHome(`printf 'gemini-helium-xhigh        Gemini Helium (XHigh)\\ngemini-helium-medium       Gemini Helium (Medium)\\n'`);
   const thinker = runDefault(home, 'thinker');
   assert.equal(thinker.status, 0, thinker.stderr);
-  assert.equal(thinker.stdout, 'gemini-4-hydrogen-xhigh\n');
+  assert.equal(thinker.stdout, 'gemini-helium-xhigh\n');
   assert.equal(thinker.stderr.trim(),
-    "agy default fallback: requested gemini-pro-orchestrator-neon, using gemini-4-hydrogen-xhigh (thinker) — gemini-pro-orchestrator-neon is not in this machine's `agy models` list; thinker fallback is gemini-4-hydrogen-xhigh");
+    "agy default fallback: requested gemini-pro-orchestrator-neon, using gemini-helium-xhigh (thinker) — gemini-pro-orchestrator-neon is not in this machine's `agy models` list; thinker fallback is gemini-helium-xhigh");
   const worker = runDefault(home, 'worker');
   assert.equal(worker.status, 0, worker.stderr);
-  assert.equal(worker.stdout, 'gemini-4-hydrogen-medium\n');
-  assert.match(worker.stderr, /requested gemini-pro-orchestrator-neon, using gemini-4-hydrogen-medium \(worker\)/);
+  assert.equal(worker.stdout, 'gemini-helium-medium\n');
+  assert.match(worker.stderr, /requested gemini-pro-orchestrator-neon, using gemini-helium-medium \(worker\)/);
 });
 
 test('CLI: default keeps Neon when agy models cannot be read', () => {

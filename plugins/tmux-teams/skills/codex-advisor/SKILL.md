@@ -1,6 +1,6 @@
 ---
 name: codex-advisor
-description: "Consult a Codex advisor over ACP and get the answer back as a bmad-party-mode round-table, never as a single voice. Takes an optional model — $codex-advisor [luna|sol|astra] — and locks reasoning effort to each model's maximum (ultra for astra and sol, max for luna; default sol[ultra]), which this adapter reports and the dispatch verifies. Use when the user invokes $codex-advisor, wants a second opinion from outside the Claude family, names a specific Codex seat, or adds --party <id> to seat a saved bmad-party-mode roster. Read-only: it advises, it never edits."
+description: "Consult a Codex advisor over ACP and get the answer back as a bmad-party-mode round-table, never as a single voice. Takes an optional model — $codex-advisor [luna|sol|astra] — and locks reasoning effort to each model's maximum (ultra for astra and sol, max for luna; default astra[ultra]), which this adapter reports and the dispatch verifies. Use when the user invokes $codex-advisor, wants a second opinion from outside the Claude family, names a specific Codex seat, or adds --party <id> to seat a saved bmad-party-mode roster. Read-only: it advises, it never edits."
 ---
 
 # Codex Advisor
@@ -23,7 +23,7 @@ dispatch before prompt delivery rather than answering from a cheaper seat.
 ## Arguments
 
 ```
-$codex-advisor              # default seat: gpt-6.2-sol[ultra]
+$codex-advisor              # default seat: gpt-6.3-astra[ultra]
 $codex-advisor astra        # gpt-6.3-astra[ultra]
 $codex-advisor luna         # gpt-6-luna[max]
 $codex-advisor sol          # gpt-6.2-sol[ultra]
@@ -31,7 +31,7 @@ $codex-advisor sol          # gpt-6.2-sol[ultra]
 
 | `<model>` | dispatches | effort |
 |---|---|---|
-| *(omitted)* | `gpt-6.2-sol` | `ultra` |
+| *(omitted)* | `gpt-6.3-astra` | `ultra` |
 | `astra` | `gpt-6.3-astra` | `ultra` |
 | `luna` | `gpt-6-luna` | `max` |
 | `sol` | `gpt-6.2-sol` | `ultra` |
@@ -58,7 +58,7 @@ change); anything below is refused:
   decides what a hand-typed id may reach)
 - `luna`: `6` or newer
 - `fable` (Claude routes): `5.2` or newer — see `claude-advisor`
-- Gemini `3.1` stays banned outright
+- Gemini `3.1` and Gemini Hydrogen stay banned outright
 
 The floor lives in ONE regex, `PROHIBITED_MODEL`, copied character-identical
 into `skills/party-mode/scripts/review-profiles.mjs`, `acp-dispatch.mjs` and
@@ -139,7 +139,7 @@ locks reasoning effort to the highest tier supported by that model: `ultra` for
 `astra` and `sol`; `max` for `luna` — the 2026-09-30 model refresh removed
 luna's `ultra` tier, and the lane that asked for it was refused before its
 prompt. The default seat runs
-`gpt-6.2-sol` at `ultra`. A request to change the effort tier is a request for a
+`gpt-6.3-astra` at `ultra`. A request to change the effort tier is a request for a
 different skill.
 
 The review lane in `plugins/tmux-teams/skills/party-mode/scripts/review-profiles.mjs`
@@ -181,8 +181,8 @@ answer is a failed consultation — say so rather than passing it on.
 
 2. **Dispatch**, selecting and verifying the identity in one step. Derive `<model>`
    and `<effort>` from the chosen seat:
-   - default (omitted) or `sol` -> `<model>` is `gpt-6.2-sol`, `<effort>` is `ultra`
-   - `astra` -> `<model>` is `gpt-6.3-astra`, `<effort>` is `ultra`
+   - default (omitted) or `astra` -> `<model>` is `gpt-6.3-astra`, `<effort>` is `ultra`
+   - `sol` -> `<model>` is `gpt-6.2-sol`, `<effort>` is `ultra`
    - `luna` -> `<model>` is `gpt-6-luna`, `<effort>` is `max`
 
    ```bash
@@ -243,8 +243,8 @@ answer is a failed consultation — say so rather than passing it on.
    `Error: stdin is not a terminal`, because bare `codex` opens a TUI rather
    than speaking ACP.
 
-   The receipt should read `effective_identity: <model>[<effort>]` (`gpt-6.2-sol[ultra]`,
-   `gpt-6.3-astra[ultra]`, or `gpt-6-luna[max]`),
+   The receipt should read `effective_identity: <model>[<effort>]` (`gpt-6.3-astra[ultra]`,
+   `gpt-6.2-sol[ultra]`, or `gpt-6-luna[max]`),
    `identity_status: matched`. If the installed ACP agent does not advertise
    the requested model/effort, the adapter fails closed before the prompt.
 

@@ -36,7 +36,7 @@ const providerSecrets = {
   codexAstra: ['OPENAI_API_KEY'],
   codexSol: ['OPENAI_API_KEY'],
   agyCarbon: ['AGY_API_KEY', 'ANTIGRAVITY_API_KEY', 'GOOGLE_API_KEY'],
-  agyHydrogen: ['AGY_API_KEY', 'ANTIGRAVITY_API_KEY', 'GOOGLE_API_KEY'],
+  agyHelium: ['AGY_API_KEY', 'ANTIGRAVITY_API_KEY', 'GOOGLE_API_KEY'],
   ninerouter: [],
   // opencode free seats authenticate via `opencode auth login`, not forwarded env.
   // Master 2026-11-18: the ladder is ten seats deep (every one needs an entry,
@@ -115,8 +115,7 @@ const opencodeFreeSeat = (id, model) => ({
 })
 
 // Master 2026-11-19: every AGY role (thinker, advisor, review gate, worker)
-// defaults to the Neon orchestrator. It thinks with Neon and sends its
-// subagents to work on Hydrogen, so it is faster and cheaper than pure Neon.
+// defaults to the Neon orchestrator, which is faster and cheaper than pure Neon.
 // Measured the same day: live `antigravity-acp@1.2.0` on agy 1.5.12 advertises
 // `gemini-pro-orchestrator-neon` in `session/new` configOptions.
 //
@@ -127,15 +126,15 @@ const opencodeFreeSeat = (id, model) => ({
 // and reports, exactly as before.
 export const AGY_DEFAULT_MODEL = 'gemini-pro-orchestrator-neon'
 export const AGY_FALLBACK_MODELS = Object.freeze({
-  thinker: 'gemini-4-hydrogen-xhigh',
-  worker: 'gemini-4-hydrogen-medium',
+  thinker: 'gemini-helium-xhigh',
+  worker: 'gemini-helium-medium',
 })
 
 export const REVIEW_PROFILES = freeze({
   agy: {
     // Master 2026-11-19: the review seat runs the Neon orchestrator. When the
     // list `agy models` returns lacks it, `buildAcpLaunch` resolves the
-    // thinker fallback (`gemini-4-hydrogen-xhigh`) and records why.
+    // thinker fallback (`gemini-helium-xhigh`) and records why.
     id: 'agy', provider: 'google-antigravity', family: 'gemini', model: AGY_DEFAULT_MODEL,
     displayModel: `agy/${AGY_DEFAULT_MODEL}`,
     reviewMode: 'plan', command: ['bunx', 'antigravity-acp@1.2.0'],
@@ -149,12 +148,12 @@ export const REVIEW_PROFILES = freeze({
     adapterPackage: 'antigravity-acp@1.2.0',
     config: { model: 'gemini-4-carbon-high', mode: 'plan' },
   },
-  agyHydrogen: {
-    id: 'agyHydrogen', provider: 'google-antigravity', family: 'gemini', model: 'gemini-4-hydrogen-xhigh',
-    displayModel: 'agy/gemini-4-hydrogen-xhigh',
+  agyHelium: {
+    id: 'agyHelium', provider: 'google-antigravity', family: 'gemini', model: 'gemini-helium-xhigh',
+    displayModel: 'agy/gemini-helium-xhigh',
     reviewMode: 'plan', command: ['bunx', 'antigravity-acp@1.2.0'],
     adapterPackage: 'antigravity-acp@1.2.0',
-    config: { model: 'gemini-4-hydrogen-xhigh', mode: 'plan' },
+    config: { model: 'gemini-helium-xhigh', mode: 'plan' },
   },
   kimi: {
     id: 'kimi', provider: 'kimi', family: 'kimi', model: 'opus',
@@ -426,11 +425,12 @@ export const REVIEW_PROFILES = freeze({
 
 // TWO prohibitions live in this one pattern, and a test asserts every copy of
 // it (three files) stays character-identical:
-//   1. CLAUDE.md forbids Gemini 3.1 on every tmux-teams AGY route and says to
-//      fail closed on one. Until now the rule lived only in the pin above,
-//      which means it was enforced by whoever edited that line next: v0.13.1
-//      shipped `gemini-3.1-pro-high` here with a test asserting the forbidden
-//      value was correct, and nothing compared either against the rule.
+//   1. CLAUDE.md forbids Gemini 3.1 and Gemini Hydrogen on every tmux-teams
+//      AGY route and says to fail closed on one. Until now the rule lived only
+//      in the pin above, which means it was enforced by whoever edited that
+//      line next: v0.13.1 shipped `gemini-3.1-pro-high` here with a test
+//      asserting the forbidden value was correct, and nothing compared either
+//      against the rule.
 //   2. Master, 2026-11-19: a VERSION FLOOR per family instead of a denylist.
 //      A release at or above its floor passes even when this plugin has never
 //      heard of it (`fable-5.10`, `gpt-6.4-astra`, `gpt-7-sol`); anything
@@ -444,9 +444,10 @@ export const REVIEW_PROFILES = freeze({
 //      To raise a floor, edit its digits here AND in the two copies in
 //      `acp-dispatch.mjs` / `acp-companion.mjs`; the parity test holds all
 //      three character-identical. Gemini generations are named after elements
-//      and do not order numerically, so no Gemini floor exists beyond 3.1.
+//      and do not order numerically, so no Gemini floor exists beyond banning
+//      3.1 and Hydrogen.
 // This throws at import.
-const PROHIBITED_MODEL = /(?:^|[^0-9a-z])(?:(?:gemini[-_ ]?3[-_.]1|gpt[-_ ]?(?:0*[0-5](?:[-_.][0-9]+)*[-_. ]?(?:sol|astra|terra|luna)|0*6(?:[-_. ]0*[01](?:[-_.][0-9]+)*)?[-_. ]?sol|0*6(?:[-_. ]0*[0-2](?:[-_.][0-9]+)*)?[-_. ]?astra|0*6(?:[-_. ]0+(?:[-_.][0-9]+)*)?[-_. ]?terra))(?:[^0-9]|$)|fable(?![a-z])(?![-_. ]?(?:0*5[-_. ]?(?!(?:19|20)[0-9]{6}(?![0-9]))0*(?:[2-9]|[1-9][0-9]+)(?![0-9])|(?!(?:19|20)[0-9]{6}(?![0-9]))0*(?:[6-9]|[1-9][0-9]+)(?![0-9]))))/i
+const PROHIBITED_MODEL = /(?:^|[^0-9a-z])(?:(?:gemini[-_ ]?3[-_.]1|gpt[-_ ]?(?:0*[0-5](?:[-_.][0-9]+)*[-_. ]?(?:sol|astra|terra|luna)|0*6(?:[-_. ]0*[01](?:[-_.][0-9]+)*)?[-_. ]?sol|0*6(?:[-_. ]0*[0-2](?:[-_.][0-9]+)*)?[-_. ]?astra|0*6(?:[-_. ]0+(?:[-_.][0-9]+)*)?[-_. ]?terra))(?:[^0-9]|$)|gemini[-_ ]?(?:[0-9]+[-_. ]?)?hydrogen(?![a-z])|fable(?![a-z])(?![-_. ]?(?:0*5[-_. ]?(?!(?:19|20)[0-9]{6}(?![0-9]))0*(?:[2-9]|[1-9][0-9]+)(?![0-9])|(?!(?:19|20)[0-9]{6}(?![0-9]))0*(?:[6-9]|[1-9][0-9]+)(?![0-9]))))/i
 
 export function isProhibitedModel(model) {
   return typeof model === 'string' && PROHIBITED_MODEL.test(model)
@@ -455,7 +456,7 @@ export function isProhibitedModel(model) {
 /** Reject a prohibited reviewer model rather than quietly running it. */
 export function assertPermittedModel(model, where) {
   if (isProhibitedModel(model)) {
-    throw new Error(`${where}: prohibited model on tmux-teams review routes (Gemini 3.1 is banned; Codex below its version floor is retired — sol needs 6.2 or newer, astra 6.3 or newer, terra 6.1 or newer, luna 6 or newer; fable older than 5.2 is retired — fable-5.2 or newer may be dispatched), got ${model}`)
+    throw new Error(`${where}: prohibited model on tmux-teams review routes (Gemini 3.1 and Gemini Hydrogen are banned; Codex below its version floor is retired — sol needs 6.2 or newer, astra 6.3 or newer, terra 6.1 or newer, luna 6 or newer; fable older than 5.2 is retired — fable-5.2 or newer may be dispatched), got ${model}`)
   }
   return model
 }

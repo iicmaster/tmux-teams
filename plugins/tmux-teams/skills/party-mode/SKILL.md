@@ -100,7 +100,7 @@ Party Advise:
 - **Frontier always (Master 2026-07-14):**
   - **ALL Codex subagents** (thinking & execution): `gpt-6.2-sol` at `ultra` reasoning effort, passed explicitly via `ACP_MODEL` and `ACP_REASONING_EFFORT` (+ `ACP_EXPECT_*`). Never inherit defaults or route to Spark / pre-6.2 aliases.
   - **ALL Claude subagents:** Opus at maximum reasoning effort.
-  - **ALL AGY / Gemini subagents (`agy >= 1.5.8`):** `gemini-pro-orchestrator-neon` (Master 2026-11-19). Fall back only when `agy models` succeeds and lacks it via `node <plugin-root>/skills/tmux-teams/scripts/agy-seat-fallback.mjs default <thinker|worker>` (`gemini-4-hydrogen-xhigh` thinker / `gemini-4-hydrogen-medium` worker). Always pass `ACP_MODEL` and `ACP_EXPECT_MODEL`. Gemini 3.1 variants are prohibited. Never fall back on 429/quota.
+  - **ALL AGY / Gemini subagents (`agy >= 1.5.8`):** `gemini-pro-orchestrator-neon` (Master 2026-11-19). Fall back only when `agy models` succeeds and lacks it via `node <plugin-root>/skills/tmux-teams/scripts/agy-seat-fallback.mjs default <thinker|worker>` (`gemini-helium-xhigh` thinker / `gemini-helium-medium` worker). Always pass `ACP_MODEL` and `ACP_EXPECT_MODEL`. Gemini 3.1 and Gemini Hydrogen variants are prohibited. Never fall back on 429/quota.
   - **Other runtimes:** Map to best available frontier thinking / fast execution model and report limitations honestly.
 
 ## Runtime Adapter

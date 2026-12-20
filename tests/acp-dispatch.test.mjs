@@ -543,6 +543,8 @@ test('the companion refuses a prohibited model when it is reached without the di
     { env: { ACP_EXPECT_MODEL: 'gemini-3.1-flash' }, label: 'ACP_EXPECT_MODEL', value: 'gemini-3.1-flash' },
     { env: { ACP_MODEL: 'gemini-3.1-pro-high', ACP_EXPECT_MODEL: 'gpt-6-luna' },
       label: 'ACP_MODEL', value: 'gemini-3.1-pro-high' },
+    { env: { ACP_MODEL: 'gemini-4-hydrogen-high', ACP_EXPECT_MODEL: 'gemini-helium-high' },
+      label: 'ACP_MODEL', value: 'gemini-4-hydrogen-high' },
     // The retired generation: blocked even paired with a permitted expectation.
     { env: { ACP_MODEL: 'gpt-6-sol', ACP_EXPECT_MODEL: 'gpt-6-luna' },
       label: 'ACP_MODEL', value: 'gpt-6-sol' },
@@ -567,7 +569,7 @@ test('the companion refuses a prohibited model when it is reached without the di
       `case ${i} (${JSON.stringify(probe.env)}) was accepted by the companion:\n${r.stdout}${r.stderr}`)
     // The refusal sentence is deterministic, so assert it EXACTLY rather than
     // through a regex that would need per-value escaping.
-    assert.ok(r.stderr.includes(`${probe.label}: prohibited model on tmux-teams routes (Gemini 3.1 is banned; Codex below its version floor is retired — sol needs 6.2 or newer, astra 6.3 or newer, terra 6.1 or newer, luna 6 or newer; fable older than 5.2 is retired — fable-5.2 or newer may be dispatched), got ${probe.value}`),
+    assert.ok(r.stderr.includes(`${probe.label}: prohibited model on tmux-teams routes (Gemini 3.1 and Gemini Hydrogen are banned; Codex below its version floor is retired — sol needs 6.2 or newer, astra 6.3 or newer, terra 6.1 or newer, luna 6 or newer; fable older than 5.2 is retired — fable-5.2 or newer may be dispatched), got ${probe.value}`),
       `case ${i} refused under the wrong name:\n${r.stderr}`)
   }
   // The mock agent writes `.adapter-env.json` unconditionally at its own top
@@ -2770,7 +2772,9 @@ test('a prohibited model refuses the dispatch before a session exists', () => {
     { cwd, encoding: 'utf8', timeout: 60000,
       env: { ...laneEnv(), ACP_MODEL: model, ACP_EXPECT_MODEL: model } })
 
-  for (const model of ['gemini-3.1-pro-high', 'gemini-3.1-pro-low', 'Gemini 3.1', 'gpt-6-sol', 'GPT-6-SOL', 'gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.2-astra[ultra]', 'gpt-6.0-sol', 'gpt-6_1_sol',
+  for (const model of ['gemini-3.1-pro-high', 'gemini-3.1-pro-low', 'Gemini 3.1',
+    'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-hydrogen-high', 'Gemini Hydrogen',
+    'gpt-6-sol', 'GPT-6-SOL', 'gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.2-astra[ultra]', 'gpt-6.0-sol', 'gpt-6_1_sol',
     // Version floor: fable >= 5.2, terra >= 6.1, luna >= 6, sol >= 6.2, astra >= 6.3.
     'fable-5.1', 'claude-fable-5[1m]', 'fable', 'gpt-6-terra', 'gpt-5.9-terra', 'gpt-5-luna', 'gpt-5.5-sol']) {
     const r = run(model)
@@ -2797,7 +2801,7 @@ test('a prohibited model refuses the dispatch before a session exists', () => {
     'a retired-generation EXPECTATION was accepted')
 
   // And a permitted model still starts, or the guard is just an outage.
-  for (const permitted of ['gemini-pro-orchestrator-neon', 'gemini-4-carbon-high', 'gemini-4-hydrogen-high', 'gemini-pro-orchestrator', 'gemini-4-argon-high', 'gpt-6.3-astra']) {
+  for (const permitted of ['gemini-pro-orchestrator-neon', 'gemini-4-carbon-high', 'gemini-helium-high', 'gemini-pro-orchestrator', 'gemini-4-argon-high', 'gpt-6.3-astra']) {
     const taskId = `p-ok-${permitted.replace(/[^a-z0-9]/gi, '')}`
     const ok = spawnSync(process.execPath,
       [DISPATCH, 'mock', cwd, taskId, join(cwd, 'brief.md'), '20'],
@@ -2826,7 +2830,7 @@ test('agy dispatch refuses omitted, partial, mismatched, or inherit-account-defa
     { name: 'none-set', env: {} },
     { name: 'only-model', env: { ACP_MODEL: 'gemini-4-carbon-high' } },
     { name: 'only-expect', env: { ACP_EXPECT_MODEL: 'gemini-4-carbon-high' } },
-    { name: 'mismatch', env: { ACP_MODEL: 'gemini-4-carbon-high', ACP_EXPECT_MODEL: 'gemini-4-hydrogen-high' } },
+    { name: 'mismatch', env: { ACP_MODEL: 'gemini-4-carbon-high', ACP_EXPECT_MODEL: 'gemini-helium-high' } },
     { name: 'sentinel-both', env: { ACP_MODEL: 'inherit-account-default', ACP_EXPECT_MODEL: 'inherit-account-default' } },
   ]
   for (const c of cases) {

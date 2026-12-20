@@ -69,7 +69,7 @@ test('every declared lane is listed, and the list is pinned rather than derived 
   // Pinned literally. A test that only compared this against Object.keys of the
   // same object would keep passing while a lane quietly disappeared.
   assert.deepEqual(listed, [
-    'agy', 'agyCarbon', 'agyHydrogen',
+    'agy', 'agyCarbon', 'agyHelium',
     'claude', 'claudeFable', 'claudeSonnet',
     'codex', 'codexAstra', 'codexSol',
     'deepseek', 'kimi', 'ninerouter',
@@ -92,7 +92,7 @@ test('every declared lane is listed, and the list is pinned rather than derived 
   for (const [lane, family, provider, model] of [
     ['agy', 'gemini', 'google-antigravity', 'gemini-pro-orchestrator-neon'],
     ['agyCarbon', 'gemini', 'google-antigravity', 'gemini-4-carbon-high'],
-    ['agyHydrogen', 'gemini', 'google-antigravity', 'gemini-4-hydrogen-xhigh'],
+    ['agyHelium', 'gemini', 'google-antigravity', 'gemini-helium-xhigh'],
     ['claude', 'claude', 'anthropic', 'claude-opus-5-5'],
     ['claudeFable', 'claude', 'anthropic', 'claude-fable-5-2'],
     ['claudeSonnet', 'claude', 'anthropic', 'claude-sonnet-5-5'],
@@ -135,10 +135,10 @@ test('per-machine lanes.json override updates reported model without changing un
   try {
     mkdirSync(join(home, '.config', 'tmux-teams'), { recursive: true })
     writeFileSync(join(home, '.config', 'tmux-teams', 'lanes.json'),
-      JSON.stringify({ agy: { model: 'gemini-4-hydrogen-high' } }))
+      JSON.stringify({ agy: { model: 'gemini-helium-high' } }))
     const out = callTool('acp_lanes', {}, { HOME: home, PATH: '/definitely/nonexistent' })
     const agyRow = out.lanes.find(l => l.lane === 'agy')
-    assert.equal(agyRow.model, 'gemini-4-hydrogen-high')
+    assert.equal(agyRow.model, 'gemini-helium-high')
     const codexRow = out.lanes.find(l => l.lane === 'codex')
     assert.equal(codexRow.model, 'gpt-6-luna')
   } finally {
@@ -537,7 +537,7 @@ test('no provider secret this plugin knows about reaches the wire, from any lane
   assert.deepEqual(PROVIDER_SECRET_KEYS, {
     agy: ['AGY_API_KEY', 'ANTIGRAVITY_API_KEY', 'GOOGLE_API_KEY'],
     agyCarbon: ['AGY_API_KEY', 'ANTIGRAVITY_API_KEY', 'GOOGLE_API_KEY'],
-    agyHydrogen: ['AGY_API_KEY', 'ANTIGRAVITY_API_KEY', 'GOOGLE_API_KEY'],
+    agyHelium: ['AGY_API_KEY', 'ANTIGRAVITY_API_KEY', 'GOOGLE_API_KEY'],
     kimi: ['KIMI_API_KEY', 'MOONSHOT_API_KEY'],
     qwen: [],
     deepseek: [],
@@ -2486,7 +2486,7 @@ test('lane-setup prepareOverrideUpdate migrates lone opencodeDeepseek and reject
   assert.equal(badEnv.ok, false)
   assert.equal(badEnv.problems[0].code, 'bad_env')
 
-  const notObj = prepareOverrideUpdate([], 'agy', 'model', 'gemini-4-hydrogen-high')
+  const notObj = prepareOverrideUpdate([], 'agy', 'model', 'gemini-helium-high')
   assert.equal(notObj.ok, false)
   assert.equal(notObj.problems[0].code, 'not_object')
 
@@ -2498,12 +2498,12 @@ test('lane-setup prepareOverrideUpdate migrates lone opencodeDeepseek and reject
     { opencodeDeepseek: { env: { FOO: '1' } } },
     'agy',
     'model',
-    'gemini-4-hydrogen-high',
+    'gemini-helium-high',
   )
   assert.equal(crossLaneMigrate.ok, true)
   assert.equal('opencodeDeepseek' in crossLaneMigrate.next, false)
   assert.deepEqual(crossLaneMigrate.next.opencode, { env: { FOO: '1' } })
-  assert.equal(crossLaneMigrate.next.agy.model, 'gemini-4-hydrogen-high')
+  assert.equal(crossLaneMigrate.next.agy.model, 'gemini-helium-high')
 })
 
 // The isFile/isExecutable checks lived ONLY in the wrapper branch. A zai review

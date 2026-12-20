@@ -468,21 +468,20 @@ set **both `ACP_MODEL` and `ACP_EXPECT_MODEL` explicitly** (`acp-dispatch.mjs`,
 would silently drop the run onto Carbon Medium:
 
 - Default for EVERY role (worker / execution, thinker / evaluator, `$agy-advisor`):
-  `gemini-pro-orchestrator-neon` (Master, 2026-11-19) — it thinks with Neon and
-  sends its subagents to work on Hydrogen, so it is faster and cheaper than pure Neon.
+  `gemini-pro-orchestrator-neon` (Master, 2026-11-19) — faster and cheaper than pure Neon.
 - Fallback only when `agy models` was read successfully and lacks it: worker →
-  `gemini-4-hydrogen-medium`, thinker / evaluator / advisor / review gate →
-  `gemini-4-hydrogen-xhigh`. An unreadable list keeps Neon (the companion
+  `gemini-helium-medium`, thinker / evaluator / advisor / review gate →
+  `gemini-helium-xhigh`. An unreadable list keeps Neon (the companion
   pre-check then fails closed). Ask the script rather than guessing — it prints
   the model id on stdout and the reason for any fallback on stderr:
   `node <skill-root>/scripts/agy-seat-fallback.mjs default <thinker|worker>`.
   This is never a quota fallback: on a 429 stop and report.
 - Supported Gemini options (`agy >= 1.5.8`): `gemini-4-carbon-{low,medium,high}`,
-  `gemini-4-argon-{low,medium,high}`, `gemini-4-hydrogen-{low,medium,high,xhigh}`,
+  `gemini-4-argon-{low,medium,high}`, `gemini-helium-{low,medium,high,xhigh}`,
   `gemini-pro-orchestrator`, `gemini-pro-orchestrator-argon`, and
   `gemini-3.8-flash-{low,medium,high}`; `agy` 1.5.12 adds
   `gemini-4-neon-{low,medium,high,xhigh}` and `gemini-pro-orchestrator-neon`
-  (Gemini 3.1 variants remain prohibited).
+  (Gemini 3.1 and Gemini Hydrogen variants remain prohibited).
 - Supported Antigravity-hosted Claude options for explicit `$agy-advisor` calls:
   `claude-opus-5-5-{low,medium,high}` and `claude-sonnet-5-5-{low,medium,high}`
   (never used as default or fallback; belongs to the Claude/Anthropic family,
