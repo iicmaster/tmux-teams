@@ -167,9 +167,11 @@ classifier that read the liveness record alone would miss every one of these.
 
 The rule (Master, 2026-11-15, superseding the 2026-10-30 3.8 Flash fallback):
 Antigravity shares one quota pool across ALL Gemini seats
-(`gemini-4-carbon-*`, `gemini-4-argon-*`, `gemini-helium-*`,
+(`gemini-4-carbon-*`, `gemini-4-argon-*`, `gemini-4-hydrogen-*`,
 `gemini-pro-orchestrator*`, and `gemini-3.8-flash-*` share the same remaining
-percentage and reset timestamp). Never downgrade or re-dispatch on another Gemini
+percentage and reset timestamp). Gemini Helium (`gemini-helium-*`, added
+2026-12-20; Gemini Hydrogen retired) is governed by the same
+no-automatic-quota-fallback rule. Never downgrade or re-dispatch on another Gemini
 seat for cost or quota — aligned with `codex-advisor` ("Never downgrade for
 cost or quota") and `claude-advisor` ("Never downgrade for cost, quota or speed
 on your own initiative"). Automatic seat fallback is retired, and

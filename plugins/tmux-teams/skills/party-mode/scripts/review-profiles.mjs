@@ -445,7 +445,7 @@ export const REVIEW_PROFILES = freeze({
 //      `acp-dispatch.mjs` / `acp-companion.mjs`; the parity test holds all
 //      three character-identical. Gemini generations are named after elements
 //      and do not order numerically, so no Gemini floor exists beyond banning
-//      3.1 and Hydrogen.
+//      3.1 and all Gemini Hydrogen generations (bare and numeric-prefixed).
 // This throws at import.
 const PROHIBITED_MODEL = /(?:^|[^0-9a-z])(?:(?:gemini[-_ ]?3[-_.]1|gpt[-_ ]?(?:0*[0-5](?:[-_.][0-9]+)*[-_. ]?(?:sol|astra|terra|luna)|0*6(?:[-_. ]0*[01](?:[-_.][0-9]+)*)?[-_. ]?sol|0*6(?:[-_. ]0*[0-2](?:[-_.][0-9]+)*)?[-_. ]?astra|0*6(?:[-_. ]0+(?:[-_.][0-9]+)*)?[-_. ]?terra))(?:[^0-9]|$)|gemini[-_ ]?(?:[0-9]+[-_. ]?)?hydrogen(?![a-z])|fable(?![a-z])(?![-_. ]?(?:0*5[-_. ]?(?!(?:19|20)[0-9]{6}(?![0-9]))0*(?:[2-9]|[1-9][0-9]+)(?![0-9])|(?!(?:19|20)[0-9]{6}(?![0-9]))0*(?:[6-9]|[1-9][0-9]+)(?![0-9]))))/i
 

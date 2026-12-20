@@ -12,7 +12,7 @@
 // Master's order (2026-10-30, superseded 2026-11-15): initially a rate-limited
 // gemini-4 seat fell back to the gemini-3.8 flash seat at the same tier. On
 // 2026-11-15 Antigravity pools quota and reset windows across all Gemini seats
-// (`gemini-4-carbon-*`, `gemini-4-argon-*`, `gemini-helium-*`,
+// (`gemini-4-carbon-*`, `gemini-4-argon-*`, `gemini-4-hydrogen-*`,
 // `gemini-pro-orchestrator*`, and `gemini-3.8-flash-*`), so there is no
 // separate quota bucket to fall back to. Automatic seat downgrade is retired
 // (`SEAT_FALLBACKS` is empty), while `rateLimitEvidence` / `rate-limited` stays

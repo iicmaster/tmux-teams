@@ -2494,6 +2494,10 @@ test('lane-setup prepareOverrideUpdate migrates lone opencodeDeepseek and reject
   assert.equal(badTarget.ok, false)
   assert.equal(badTarget.problems[0].code, 'lane_not_object')
 
+  const retiredLane = prepareOverrideUpdate({}, 'agyHydrogen', 'model', 'gemini-helium-xhigh')
+  assert.equal(retiredLane.ok, false)
+  assert.equal(retiredLane.problems[0].code, 'unknown_lane')
+
   const crossLaneMigrate = prepareOverrideUpdate(
     { opencodeDeepseek: { env: { FOO: '1' } } },
     'agy',

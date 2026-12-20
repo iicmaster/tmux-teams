@@ -45,7 +45,7 @@ test('Gemini 3.1 and every model below its family version floor is refused; at o
   for (const name of [
     'gemini-3.1-pro-high', 'gemini-3.1-pro', 'Gemini 3.1', 'agy/gemini_3.1-flash', 'gemini-3-1-pro-high',
     'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-low',
-    'gemini-hydrogen-high', 'Gemini Hydrogen', 'agy/gemini_4_hydrogen-high',
+    'gemini-5-hydrogen-high', 'gemini-hydrogen-high', 'Gemini Hydrogen', 'agy/gemini_4_hydrogen-high',
     // Version floor: sol >= 6.2, astra >= 6.3, terra >= 6.1, luna >= 6.
     'gpt-6-sol', 'GPT-6-SOL', 'gpt-6-sol-fast', 'gpt-6.0-sol', 'gpt-6.1-sol',
     'gpt-6_1_sol', 'gpt-6.1-sol[ultra]', 'gpt-6.1.0-sol', 'gpt-6.0.1-sol', 'gpt-6.01-sol', 'gpt-06.1-sol',
