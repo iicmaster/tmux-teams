@@ -44,6 +44,8 @@ const object = (entries) => Object.fromEntries(entries)
 test('Gemini 3.1 and every model below its family version floor is refused; at or above the floor passes', () => {
   for (const name of [
     'gemini-3.1-pro-high', 'gemini-3.1-pro', 'Gemini 3.1', 'agy/gemini_3.1-flash', 'gemini-3-1-pro-high',
+    'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-low',
+    'gemini-5-hydrogen-high', 'gemini-hydrogen-high', 'Gemini Hydrogen', 'agy/gemini_4_hydrogen-high',
     // Version floor: sol >= 6.2, astra >= 6.3, terra >= 6.1, luna >= 6.
     'gpt-6-sol', 'GPT-6-SOL', 'gpt-6-sol-fast', 'gpt-6.0-sol', 'gpt-6.1-sol',
     'gpt-6_1_sol', 'gpt-6.1-sol[ultra]', 'gpt-6.1.0-sol', 'gpt-6.0.1-sol', 'gpt-6.01-sol', 'gpt-06.1-sol',
@@ -60,7 +62,7 @@ test('Gemini 3.1 and every model below its family version floor is refused; at o
   for (const name of [
     'gemini-4-carbon-high', 'gemini-4-carbon-medium', 'gemini-4-carbon-low',
     'gemini-4-argon-high', 'gemini-4-argon-medium', 'gemini-4-argon-low',
-    'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-low',
+    'gemini-helium-xhigh', 'gemini-helium-high', 'gemini-helium-medium', 'gemini-helium-low',
     'gemini-pro-orchestrator', 'gemini-pro-orchestrator-argon', 'gemini-pro-orchestrator-neon',
     'gemini-4-neon-high', 'gemini-4-neon-xhigh',
     'gemini-3.8-flash-high', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-low',
@@ -929,7 +931,7 @@ test('the runtime model request is held to the same prohibition as the pinned on
 })
 
 test('opencode-free opt-in policy produces a valid 3-model plan and passes synthesizeReviews without AGY', () => {
-  const strictGemini = createReviewPlan('gemini-4-hydrogen-high')
+  const strictGemini = createReviewPlan('gemini-helium-high')
   assert.equal(strictGemini.blocked, true)
 
   const plan = createReviewPlan('gpt-6.2-sol', { policyMode: 'opencode-free' })
@@ -973,39 +975,39 @@ test('opencode-free fallback defers absent opencodeGlm until all v2.3.2-present 
 
 // Master, 2026-11-19: every AGY role defaults to the Neon orchestrator, and
 // falls back ONLY when `agy models` was read successfully and lacks it.
-test('the AGY default is the Neon orchestrator with hydrogen fallbacks per role', () => {
+test('the AGY default is the Neon orchestrator with helium fallbacks per role', () => {
   assert.equal(AGY_DEFAULT_MODEL, 'gemini-pro-orchestrator-neon')
-  assert.deepEqual(AGY_FALLBACK_MODELS, { thinker: 'gemini-4-hydrogen-xhigh', worker: 'gemini-4-hydrogen-medium' })
+  assert.deepEqual(AGY_FALLBACK_MODELS, { thinker: 'gemini-helium-xhigh', worker: 'gemini-helium-medium' })
   assert.ok(Object.isFrozen(AGY_FALLBACK_MODELS))
   assert.equal(REVIEW_PROFILES.agy.model, 'gemini-pro-orchestrator-neon')
 })
 
 test('agy models output parses through a TTY spinner, OSC escapes, mixed case, and ignores prose warnings', () => {
   const raw = '\r⠋ Fetching available models...\r⠙ Fetching available models...\r\u001b]0;agy\u0007GEMINI-4-NEON-HIGH\tGemini 4 Neon (High)\r\n'
-    + 'gemini-pro-orchestrator-neon   Orchestrator (Neon)\r\n\u001b[0mgemini-3.8-flash-low           Gemini 3.8 Flash (Low)\n\n'
-  assert.deepEqual(parseAgyModels(raw), ['gemini-4-neon-high', 'gemini-pro-orchestrator-neon', 'gemini-3.8-flash-low'])
+    + 'gemini-pro-orchestrator-neon   Orchestrator (Neon)\r\ngemini-helium-high             Gemini Helium (High)\r\n\u001b[0mgemini-3.8-flash-low           Gemini 3.8 Flash (Low)\n\n'
+  assert.deepEqual(parseAgyModels(raw), ['gemini-4-neon-high', 'gemini-pro-orchestrator-neon', 'gemini-helium-high', 'gemini-3.8-flash-low'])
   assert.deepEqual(parseAgyModels(''), [])
   assert.deepEqual(parseAgyModels('Error: not signed in\nre-authenticate required\nnon-interactive mode\n'), [])
 })
 
 test('resolveAgyDefaultModel keeps Neon when present, empty, or unreadable, and records every fallback', () => {
-  assert.deepEqual(resolveAgyDefaultModel('thinker', ['gemini-pro-orchestrator-neon', 'gemini-4-hydrogen-xhigh']),
+  assert.deepEqual(resolveAgyDefaultModel('thinker', ['gemini-pro-orchestrator-neon', 'gemini-helium-xhigh']),
     { model: 'gemini-pro-orchestrator-neon', fallback: null })
   assert.deepEqual(resolveAgyDefaultModel('worker', ['gemini-pro-orchestrator-neon']),
     { model: 'gemini-pro-orchestrator-neon', fallback: null })
   // Unreadable or empty list: Neon stays and the companion pre-check fails closed.
   assert.deepEqual(resolveAgyDefaultModel('thinker', null), { model: 'gemini-pro-orchestrator-neon', fallback: null })
   assert.deepEqual(resolveAgyDefaultModel('thinker', []), { model: 'gemini-pro-orchestrator-neon', fallback: null })
-  const thinker = resolveAgyDefaultModel('thinker', ['gemini-4-hydrogen-xhigh', 'gemini-4-carbon-high'])
-  assert.equal(thinker.model, 'gemini-4-hydrogen-xhigh')
+  const thinker = resolveAgyDefaultModel('thinker', ['gemini-helium-xhigh', 'gemini-4-carbon-high'])
+  assert.equal(thinker.model, 'gemini-helium-xhigh')
   assert.deepEqual({ ...thinker.fallback }, {
-    role: 'thinker', requested: 'gemini-pro-orchestrator-neon', model: 'gemini-4-hydrogen-xhigh',
-    reason: "gemini-pro-orchestrator-neon is not in this machine's `agy models` list; thinker fallback is gemini-4-hydrogen-xhigh",
+    role: 'thinker', requested: 'gemini-pro-orchestrator-neon', model: 'gemini-helium-xhigh',
+    reason: "gemini-pro-orchestrator-neon is not in this machine's `agy models` list; thinker fallback is gemini-helium-xhigh",
   })
-  const worker = resolveAgyDefaultModel('worker', ['gemini-4-hydrogen-medium'])
-  assert.equal(worker.model, 'gemini-4-hydrogen-medium')
+  const worker = resolveAgyDefaultModel('worker', ['gemini-helium-medium'])
+  assert.equal(worker.model, 'gemini-helium-medium')
   assert.equal(worker.fallback.requested, 'gemini-pro-orchestrator-neon')
-  assert.equal(worker.fallback.model, 'gemini-4-hydrogen-medium')
+  assert.equal(worker.fallback.model, 'gemini-helium-medium')
   assert.throws(() => resolveAgyDefaultModel('reviewer', []), /unknown AGY role "reviewer" \(expected thinker or worker\)/)
 })
 
@@ -1066,14 +1068,14 @@ test('buildAcpLaunch resolves the AGY default from the machine list and records 
   assert.equal(present.profile.model, 'gemini-pro-orchestrator-neon')
   assert.equal(present.fallback, null)
 
-  const absent = buildAcpLaunch('agy', { ...base, agyModelsResolver: () => ['gemini-4-hydrogen-xhigh'] })
-  assert.equal(absent.profile.model, 'gemini-4-hydrogen-xhigh')
-  assert.equal(absent.profile.displayModel, 'agy/gemini-4-hydrogen-xhigh')
-  assert.equal(absent.profile.config.model, 'gemini-4-hydrogen-xhigh')
+  const absent = buildAcpLaunch('agy', { ...base, agyModelsResolver: () => ['gemini-helium-xhigh'] })
+  assert.equal(absent.profile.model, 'gemini-helium-xhigh')
+  assert.equal(absent.profile.displayModel, 'agy/gemini-helium-xhigh')
+  assert.equal(absent.profile.config.model, 'gemini-helium-xhigh')
   assert.equal(absent.profile.config.mode, 'plan')
-  assert.equal(absent.settings.model, 'gemini-4-hydrogen-xhigh')
+  assert.equal(absent.settings.model, 'gemini-helium-xhigh')
   assert.equal(absent.fallback.requested, 'gemini-pro-orchestrator-neon')
-  assert.equal(absent.fallback.model, 'gemini-4-hydrogen-xhigh')
+  assert.equal(absent.fallback.model, 'gemini-helium-xhigh')
   assert.equal(absent.fallback.role, 'thinker')
   assert.match(absent.fallback.reason, /not in this machine's `agy models` list/)
   assert.equal(REVIEW_PROFILES.agy.model, 'gemini-pro-orchestrator-neon', 'the shipped profile is never mutated')
@@ -1093,10 +1095,10 @@ test('an operator lanes.json model override for agy is used as written and never
     env: { PATH: '/bin', HOME: '/nonexistent' },
     agyBinaryResolver: () => '/trusted/agy',
     agyVersionResolver: () => '1.5.12',
-    overrideLoader: () => ({ overrides: { agy: { model: 'gemini-4-hydrogen-high' } }, problems: [] }),
+    overrideLoader: () => ({ overrides: { agy: { model: 'gemini-helium-high' } }, problems: [] }),
     agyModelsResolver: () => { asked += 1; return [] },
   })
-  assert.equal(launch.profile.model, 'gemini-4-hydrogen-high')
+  assert.equal(launch.profile.model, 'gemini-helium-high')
   assert.equal(launch.fallback, null)
   assert.equal(asked, 0)
   // Even an override that names Neon itself is the operator's choice: no resolve.

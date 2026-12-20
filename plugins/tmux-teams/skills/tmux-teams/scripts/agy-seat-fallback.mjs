@@ -37,7 +37,7 @@ export const SEAT_FALLBACKS = Object.freeze({})
 
 // Null for everything — automatic fallback is retired because Antigravity shares
 // one quota pool across all Gemini seats (`gemini-4-carbon-*`,
-// `gemini-4-argon-*`, `gemini-4-hydrogen-*`, `gemini-pro-orchestrator*`, and
+// `gemini-4-argon-*`, `gemini-helium-*`, `gemini-pro-orchestrator*`, and
 // `gemini-3.8-flash-*`). Kept exported for compatibility with callers and
 // guards that assert `hasOwnProperty` against `'constructor'`.
 export function fallbackSeat(model) {
@@ -133,8 +133,8 @@ export function rateLimitEvidence(cwd, taskId) {
 
 // The model a default AGY route runs on THIS machine (Master, 2026-11-19):
 // `gemini-pro-orchestrator-neon` for every role, unless `agy models` was read
-// successfully and lacks it — then thinker -> gemini-4-hydrogen-xhigh, worker
-// -> gemini-4-hydrogen-medium, with the reason on stderr so the switch is never
+// successfully and lacks it — then thinker -> gemini-helium-xhigh, worker
+// -> gemini-helium-medium, with the reason on stderr so the switch is never
 // silent. An unreadable list keeps Neon. This is NOT a quota fallback: `seat`
 // above still refuses one. Lazy import, so `seat` / `rate-limited` never load
 // the review-profiles module.

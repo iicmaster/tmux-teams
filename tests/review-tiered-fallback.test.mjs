@@ -70,7 +70,7 @@ test('createReviewPlan in tiered mode seats the exact 3x3 tier combos across any
   assert.deepEqual(def.reviewers, [TIERED_REVIEW_MATRIX.default.codex, TIERED_REVIEW_MATRIX.default.claude, TIERED_REVIEW_MATRIX.default.agy])
   assert.deepEqual(def.reviewers, ['codexSol', 'claude', 'agy'])
 
-  const top = createReviewPlan('gemini-4-hydrogen-xhigh', { policyMode: 'tiered', tier: 'top' })
+  const top = createReviewPlan('gemini-helium-xhigh', { policyMode: 'tiered', tier: 'top' })
   assert.equal(top.blocked, false)
   assert.equal(top.tier, 'top')
   assert.deepEqual(top.reviewers, ['codexAstra', 'claudeFable', 'agyCarbon'])
@@ -78,7 +78,7 @@ test('createReviewPlan in tiered mode seats the exact 3x3 tier combos across any
   const base = createReviewPlan('deepseek', { policyMode: 'tiered', tier: 'base' })
   assert.equal(base.blocked, false)
   assert.equal(base.tier, 'base')
-  assert.deepEqual(base.reviewers, ['codex', 'claudeSonnet', 'agyHydrogen'])
+  assert.deepEqual(base.reviewers, ['codex', 'claudeSonnet', 'agyHelium'])
 
   const badTier = createReviewPlan('openai', { policyMode: 'tiered', tier: 'ultra-mega' })
   assert.equal(badTier.blocked, true)
@@ -104,11 +104,11 @@ test('tiered planFallback downgrades within failed provider first (default -> ba
   assert.equal(claudeStep2.blocked, false)
   assert.equal(claudeStep2.replaced.replacement, 'claudeFable')
 
-  // AGY column: neon -> hydrogen -> carbon
+  // AGY column: neon -> helium -> carbon
   const agyStep1 = planFallback(plan, 'agy')
   assert.equal(agyStep1.blocked, false)
-  assert.equal(agyStep1.replaced.replacement, 'agyHydrogen')
-  const agyStep2 = planFallback(agyStep1, 'agyHydrogen')
+  assert.equal(agyStep1.replaced.replacement, 'agyHelium')
+  const agyStep2 = planFallback(agyStep1, 'agyHelium')
   assert.equal(agyStep2.blocked, false)
   assert.equal(agyStep2.replaced.replacement, 'agyCarbon')
 
@@ -138,8 +138,8 @@ test('tiered planFallback cross-mixes paid models before touching opencode free 
   plan = planFallback(plan, 'claudeSonnet')
   assert.equal(plan.replaced.replacement, 'claudeFable')
   plan = planFallback(plan, 'claudeFable')
-  assert.equal(plan.replaced.replacement, 'agyHydrogen')
-  plan = planFallback(plan, 'agyHydrogen')
+  assert.equal(plan.replaced.replacement, 'agyHelium')
+  plan = planFallback(plan, 'agyHelium')
   assert.equal(plan.replaced.replacement, 'agyCarbon')
 
   // Now all 9 paid seats have been tried/seated except claude and agy -> NEXT failure MUST pull opencode free
@@ -149,7 +149,7 @@ test('tiered planFallback cross-mixes paid models before touching opencode free 
   assert.deepEqual(plan.reviewers, ['opencode', 'claude', 'agy'])
 })
 
-test('runReviewGate tiered mode supports top-tier agyCarbon reasoning updates and AGY fallback to hydrogen', async () => {
+test('runReviewGate tiered mode supports top-tier agyCarbon reasoning updates and AGY fallback to helium', async () => {
   const pkt = packet('openai')
   const launchedTop = []
   const topReport = await runReviewGate(pkt, {
@@ -166,7 +166,7 @@ test('runReviewGate tiered mode supports top-tier agyCarbon reasoning updates an
   assert.deepEqual(topReport.route, ['codexAstra', 'claudeFable', 'agyCarbon'])
   assert.deepEqual(launchedTop, ['codexAstra', 'claudeFable', 'agyCarbon'])
 
-  // Fail primary AGY neon -> automatically falls back to agyHydrogen and passes
+  // Fail primary AGY neon -> automatically falls back to agyHelium and passes
   const launchedFallback = []
   const fallbackReport = await runReviewGate(pkt, {
     policyMode: 'tiered',
@@ -182,8 +182,8 @@ test('runReviewGate tiered mode supports top-tier agyCarbon reasoning updates an
   })
   assert.equal(fallbackReport.ok, true)
   assert.equal(fallbackReport.singleProviderQuorum, false)
-  assert.deepEqual(fallbackReport.route, ['codexSol', 'claude', 'agyHydrogen'])
-  assert.ok(launchedFallback.includes('agyHydrogen'))
+  assert.deepEqual(fallbackReport.route, ['codexSol', 'claude', 'agyHelium'])
+  assert.ok(launchedFallback.includes('agyHelium'))
 })
 
 test('runReviewGate tiered mode fills missing seats from OpenCode free when all paid models fail', async () => {
@@ -191,7 +191,7 @@ test('runReviewGate tiered mode fills missing seats from OpenCode free when all 
   const paidIds = new Set([
     'codexSol', 'codex', 'codexAstra',
     'claude', 'claudeSonnet', 'claudeFable',
-    'agy', 'agyHydrogen', 'agyCarbon',
+    'agy', 'agyHelium', 'agyCarbon',
   ])
   const launched = []
   const report = await runReviewGate(pkt, {
@@ -243,10 +243,10 @@ test('createReviewPlan in tiered mode excludes exact primary model collision whi
   assert.equal(solPlan.blocked, false)
   assert.deepEqual(solPlan.reviewers, ['codex', 'claude', 'agy'])
 
-  // Primary gemini-pro-orchestrator-neon collides with agy -> steps to agyHydrogen
+  // Primary gemini-pro-orchestrator-neon collides with agy -> steps to agyHelium
   const neonPlan = createReviewPlan('gemini-pro-orchestrator-neon', { policyMode: 'tiered', tier: 'default' })
   assert.equal(neonPlan.blocked, false)
-  assert.deepEqual(neonPlan.reviewers, ['codexSol', 'claude', 'agyHydrogen'])
+  assert.deepEqual(neonPlan.reviewers, ['codexSol', 'claude', 'agyHelium'])
 
   // Top-tier collision on claude-fable-5-2 -> steps to claude (opus-5.5)
   const fablePlan = createReviewPlan({ family: 'claude', model: 'claude-fable-5-2' }, { policyMode: 'tiered', tier: 'top' })

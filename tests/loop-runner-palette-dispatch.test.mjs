@@ -502,7 +502,7 @@ test('the escalation reason claims only what was counted, never that no entry re
   assert.match(plan.reason, /3 transport failure/)
 })
 
-test('same-pool Carbon-to-Hydrogen AGY Gemini fallback cannot validate or dispatch at runtime', () => {
+test('same-pool Carbon-to-Helium AGY Gemini fallback cannot validate or dispatch at runtime', () => {
   const rejectedSamePool = validateWorkflowGraph({
     ...BASE,
     teams: [
@@ -511,7 +511,7 @@ test('same-pool Carbon-to-Hydrogen AGY Gemini fallback cannot validate or dispat
           b_w1: {
             palette: [
               { model: 'gemini-4-carbon-high', adapter: 'agy', bucket: 'carbon' },
-              { model: 'gemini-4-hydrogen-high', adapter: 'agy', bucket: 'hydrogen' },
+              { model: 'gemini-helium-high', adapter: 'agy', bucket: 'helium' },
             ],
           },
         },
@@ -522,7 +522,7 @@ test('same-pool Carbon-to-Hydrogen AGY Gemini fallback cannot validate or dispat
   assert.equal(rejectedSamePool.ok, false)
 
   // Defense in depth: even an unvalidated in-memory resolved graph cannot step
-  // from gemini-4-carbon-high to gemini-4-hydrogen-high within the shared AGY pool.
+  // from gemini-4-carbon-high to gemini-helium-high within the shared AGY pool.
   const syntheticGraph = {
     ...NO_PALETTE_GRAPH,
     teams: NO_PALETTE_GRAPH.teams.map((team) => (team.team_id !== 'build' ? team : {
@@ -533,7 +533,7 @@ test('same-pool Carbon-to-Hydrogen AGY Gemini fallback cannot validate or dispat
         adapter: 'agy',
         palette: [
           { model: 'gemini-4-carbon-high', adapter: 'agy', effort: null, display_model: null, bucket: 'carbon' },
-          { model: 'gemini-4-hydrogen-high', adapter: 'agy', effort: null, display_model: null, bucket: 'hydrogen' },
+          { model: 'gemini-helium-high', adapter: 'agy', effort: null, display_model: null, bucket: 'helium' },
         ],
       })),
     })),

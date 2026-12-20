@@ -1339,15 +1339,15 @@ concurrentTest('label-suffixed model option values (antigravity-acp shape) still
   )
 })
 
-concurrentTest('nested object model option values (agy >= 1.4.7 shape) pin Gemini 4 Carbon, Hydrogen, Orchestrator, and Argon ids', async () => {
-  for (const model of ['gemini-4-carbon-high', 'gemini-4-hydrogen-high', 'gemini-pro-orchestrator', 'gemini-4-argon-high']) {
+concurrentTest('nested object model option values (agy >= 1.4.7 shape) pin Gemini 4 Carbon, Helium, Orchestrator, and Argon ids', async () => {
+  for (const model of ['gemini-4-carbon-high', 'gemini-helium-high', 'gemini-pro-orchestrator', 'gemini-4-argon-high']) {
     const cwd = mkdtempSync(join(tmpdir(), `acp-companion-nested-model-${model}-`))
     const protocolLog = join(cwd, 'nested-model.protocol.log')
     const r = await asyncRun(`task-nested-${model}`, {
       ACP_MODEL: model,
       MOCK_CONFIG_IDENTITY: '1',
       MOCK_MODEL: 'gemini-4-carbon-medium',
-      MOCK_MODEL_OPTIONS: 'gemini-4-carbon-medium,gemini-4-carbon-high,gemini-4-hydrogen-high,gemini-4-hydrogen-xhigh,gemini-pro-orchestrator,gemini-pro-orchestrator-argon,gemini-4-argon-high,gemini-4-argon-medium',
+      MOCK_MODEL_OPTIONS: 'gemini-4-carbon-medium,gemini-4-carbon-high,gemini-helium-high,gemini-helium-xhigh,gemini-pro-orchestrator,gemini-pro-orchestrator-argon,gemini-4-argon-high,gemini-4-argon-medium',
       MOCK_MODEL_OPTIONS_NESTED: '1',
       MOCK_PROTOCOL_LOG: protocolLog,
     }, cwd)
@@ -3219,7 +3219,7 @@ concurrentTest('agy companion exits 2 before adapter launch when ACP_MODEL or AC
     ['omitted', {}],
     ['only-model', { ACP_MODEL: 'gemini-4-carbon-high' }],
     ['only-expect', { ACP_EXPECT_MODEL: 'gemini-4-carbon-high' }],
-    ['mismatch', { ACP_MODEL: 'gemini-4-carbon-high', ACP_EXPECT_MODEL: 'gemini-4-hydrogen-high' }],
+    ['mismatch', { ACP_MODEL: 'gemini-4-carbon-high', ACP_EXPECT_MODEL: 'gemini-helium-high' }],
     ['sentinel', { ACP_MODEL: 'inherit-account-default', ACP_EXPECT_MODEL: 'inherit-account-default' }],
   ]
   for (const [label, extra] of cases) {
@@ -3356,7 +3356,7 @@ concurrentTest('agy waits past stale config_option_update until refreshed catalo
   const stubPath = writeAgyConfigRefreshStub(cwd, taskId, {
     includeModelOptionInNew: true,
     updates: [
-      { delayMs: 20, options: ['gemini-4-neon-high', 'gemini-4-hydrogen-high'] },
+      { delayMs: 20, options: ['gemini-4-neon-high', 'gemini-helium-high'] },
       { delayMs: 60, options: ['gemini-4-neon-high', 'gemini-4-carbon-high'] },
     ],
     protocolLogPath: protocolLog,
@@ -3413,7 +3413,7 @@ concurrentTest('agy still fails closed at config-option-invalid when refreshed c
   const stubPath = writeAgyConfigRefreshStub(cwd, taskId, {
     includeModelOptionInNew: true,
     updates: [
-      { delayMs: 20, options: ['gemini-4-neon-high', 'gemini-4-hydrogen-high'] },
+      { delayMs: 20, options: ['gemini-4-neon-high', 'gemini-helium-high'] },
     ],
     protocolLogPath: protocolLog,
   })

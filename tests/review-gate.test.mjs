@@ -2200,24 +2200,24 @@ test('lanes that stop at one stage for different reasons are not announced as on
     `the #51 sentence stopped being said when it was true:\n${shared}`)
 })
 
-test('runReviewGate falls back AGY from Neon to gemini-4-hydrogen-xhigh when agy models lacks Neon and records modelFallback', async () => {
+test('runReviewGate falls back AGY from Neon to gemini-helium-xhigh when agy models lacks Neon and records modelFallback', async () => {
   const seenModels = new Map()
   const p = packet()
   const report = await runReviewGate(p, {
     profiles: REVIEW_PROFILES,
     buildProfileEnv: (id) => (id === 'agy' ? { AGY_BIN: '/trusted/agy', AGY_SKIP_DOWNLOAD: '1' } : {}),
-    agyModelsResolver: () => ['gemini-4-hydrogen-xhigh', 'gemini-4-carbon-high'],
+    agyModelsResolver: () => ['gemini-helium-xhigh', 'gemini-4-carbon-high'],
     runAcpReview: async ({ profile: prof }) => {
       seenModels.set(prof.id, prof.model)
       return runnerResult(prof, p)
     },
   })
   assert.equal(report.ok, true)
-  assert.equal(seenModels.get('agy'), 'gemini-4-hydrogen-xhigh')
+  assert.equal(seenModels.get('agy'), 'gemini-helium-xhigh')
   const agyLane = report.reviews.find(r => r.profile === 'agy')
-  assert.equal(agyLane?.model, 'gemini-4-hydrogen-xhigh')
+  assert.equal(agyLane?.model, 'gemini-helium-xhigh')
   assert.equal(agyLane?.modelFallback?.requested, 'gemini-pro-orchestrator-neon')
-  assert.equal(agyLane?.modelFallback?.model, 'gemini-4-hydrogen-xhigh')
+  assert.equal(agyLane?.modelFallback?.model, 'gemini-helium-xhigh')
   assert.equal(agyLane?.modelFallback?.role, 'thinker')
 })
 

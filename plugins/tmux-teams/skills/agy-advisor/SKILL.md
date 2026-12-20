@@ -88,7 +88,7 @@ to verify the active account provisions that seat.
 
 **No reasoning-effort knob.** `codex-advisor` locks `ACP_REASONING_EFFORT=ultra`
 and verifies it, so its identity reads
-`gpt-6.2-sol[ultra]`. The Antigravity
+`gpt-6.3-astra[ultra]`. The Antigravity
 adapter has no such dimension — the AGY identity is the bare model id, and
 sending `ACP_REASONING_EFFORT` here asks for a config option the adapter does not
 advertise, which fails the dispatch before the prompt.
@@ -119,8 +119,7 @@ above it walked straight into it, for the whole of v0.33.0's review cycle.
 ## Model policy — this is the part that fails closed
 
 The default seat is `gemini-pro-orchestrator-neon` (Master, 2026-11-19), for
-this advisor and for every other AGY role. The orchestrator thinks with Neon and
-sends its subagents to work on Hydrogen, so it is faster and cheaper than pure
+this advisor and for every other AGY role. It is faster and cheaper than pure
 Neon. Measured that day: live `antigravity-acp@1.2.0` on `agy` 1.5.12 advertises
 it in `session/new` configOptions. (Before: `gemini-4-carbon-high` from
 2026-11-15, `gemini-4-argon-high` from 2026-10-17.)
@@ -130,19 +129,21 @@ it in `session/new` configOptions. (Before: `gemini-4-carbon-high` from
 timeout, cached per process):
 
 - the list carries `gemini-pro-orchestrator-neon` → it prints that id, nothing on stderr;
-- the list was read and LACKS it → it prints `gemini-4-hydrogen-xhigh` (thinker;
-  `default worker` prints `gemini-4-hydrogen-medium`) and states requested,
+- the list was read and LACKS it → it prints `gemini-helium-xhigh` (thinker;
+  `default worker` prints `gemini-helium-medium`) and states requested,
   used and why on stderr — carry that line into the report, never switch silently;
 - the list could not be read (no binary, timeout, exit ≠ 0) → it keeps Neon, and
   the companion's set-and-acknowledge pre-check fails closed if Neon is really absent.
 
-A seat the caller named (`$agy-advisor hydrogen-high`, a full id) or a
+A seat the caller named (`$agy-advisor helium-high`, a full id) or a
 `lanes.json` model override is used as written — never resolved over. A 429 is
 NOT a reason to fall back: see the rate-limit section.
 
 **Gemini 3.1 variants are PROHIBITED for planning, review and delivery work.**
-If a configured or acknowledged model is a 3.1 variant, fail the dispatch — do
-not fall back to it, and do not proceed on the grounds that a lane answered.
+Gemini Hydrogen (`gemini-4-hydrogen*` / `gemini-hydrogen*`) is also retired and
+PROHIBITED. If a configured or acknowledged model is a 3.1 or Hydrogen variant,
+fail the dispatch — do not fall back to it, and do not proceed on the grounds
+that a lane answered.
 
 Verify the ACKNOWLEDGED identity, never the requested one. The adapter's own
 default has moved underneath a pin before: a release panel recorded the adapter
@@ -168,7 +169,9 @@ The rule (Master, 2026-11-15, superseding the 2026-10-30 3.8 Flash fallback):
 Antigravity shares one quota pool across ALL Gemini seats
 (`gemini-4-carbon-*`, `gemini-4-argon-*`, `gemini-4-hydrogen-*`,
 `gemini-pro-orchestrator*`, and `gemini-3.8-flash-*` share the same remaining
-percentage and reset timestamp). Never downgrade or re-dispatch on another Gemini
+percentage and reset timestamp). Gemini Helium (`gemini-helium-*`, added
+2026-12-20; Gemini Hydrogen retired) is governed by the same
+no-automatic-quota-fallback rule. Never downgrade or re-dispatch on another Gemini
 seat for cost or quota — aligned with `codex-advisor` ("Never downgrade for
 cost or quota") and `claude-advisor` ("Never downgrade for cost, quota or speed
 on your own initiative"). Automatic seat fallback is retired, and
@@ -207,10 +210,10 @@ $agy-advisor carbon-low          # gemini-4-carbon-low
 $agy-advisor argon-high          # gemini-4-argon-high
 $agy-advisor argon-medium        # gemini-4-argon-medium
 $agy-advisor argon-low           # gemini-4-argon-low
-$agy-advisor hydrogen-xhigh      # gemini-4-hydrogen-xhigh
-$agy-advisor hydrogen-high       # gemini-4-hydrogen-high
-$agy-advisor hydrogen-medium     # gemini-4-hydrogen-medium
-$agy-advisor hydrogen-low        # gemini-4-hydrogen-low
+$agy-advisor helium-xhigh        # gemini-helium-xhigh
+$agy-advisor helium-high         # gemini-helium-high
+$agy-advisor helium-medium       # gemini-helium-medium
+$agy-advisor helium-low          # gemini-helium-low
 $agy-advisor orchestrator        # gemini-pro-orchestrator (Orchestrator Carbon)
 $agy-advisor orchestrator-argon  # gemini-pro-orchestrator-argon (Orchestrator Argon)
 $agy-advisor flash-high          # gemini-3.8-flash-high
@@ -227,7 +230,7 @@ $agy-advisor sonnet-low          # claude-sonnet-5-5-low
 ```
 
 A bare alias is expanded, or any of the 26 full ids above (the 20 Gemini ids:
-`gemini-4-neon-*`, `gemini-4-carbon-*`, `gemini-4-argon-*`, `gemini-4-hydrogen-*`,
+`gemini-4-neon-*`, `gemini-4-carbon-*`, `gemini-4-argon-*`, `gemini-helium-*`,
 `gemini-pro-orchestrator`, `gemini-pro-orchestrator-argon`,
 `gemini-pro-orchestrator-neon`, `gemini-3.8-flash-*`, plus the 6
 Antigravity-hosted Claude 5.5 ids: `claude-opus-5-5-{high,medium,low}` and
@@ -237,7 +240,8 @@ is a usage error — do not pass a model through unrecognised, because an unknow
 value either fails the dispatch or silently seats something nobody chose.
 The `opus`/`sonnet` seats are used ONLY when explicitly named by the caller (never
 as the default seat or automatic fallback) and belong to the Claude/Anthropic
-family rather than Gemini. `gpt-oss-*`, `gemini-3.1*`, and any other `claude-*`
+family rather than Gemini. `gpt-oss-*`, `gemini-3.1*`, `gemini-4-hydrogen*` /
+`gemini-hydrogen*`, and any other `claude-*`
 id outside `claude-{opus,sonnet}-5-5-{low,medium,high}` remain refused.
 
 ### `--party <id>` — seat a saved bmad-party-mode roster
@@ -314,8 +318,8 @@ assumption instead of a measurement.
 
 ## Two refusals, and they are not style
 
-**Gemini 3.1 is PROHIBITED** and older adapter versions advertised
-`gemini-3.1-pro-high` and `gemini-3.1-pro-low`, so it remains guarded in case
+**Gemini 3.1 and Gemini Hydrogen are PROHIBITED** and older adapter versions advertised
+`gemini-3.1-pro-high`, `gemini-3.1-pro-low`, and `gemini-4-hydrogen-*`, so both remain guarded in case
 an older binary or cached model list is present. The companion refuses both the
 request and the expectation and exits 2 before a session exists — measured, not
 assumed. Never route around it.

@@ -194,18 +194,17 @@ stating to the user:
   reject `inherit-account-default` outright on any `adapter: "agy"` seat.
 - For `adapter: "agy"` (`agy >= 1.5.8`): every seat — worker, dispatcher,
   `outer_controller_model`, `models.evaluator` — defaults to
-  `gemini-pro-orchestrator-neon` (Master, 2026-11-19: it thinks with Neon and
-  sends its subagents to work on Hydrogen). Check this machine has it with
+  `gemini-pro-orchestrator-neon` (Master, 2026-11-19). Check this machine has it with
   `node <plugin-root>/skills/tmux-teams/scripts/agy-seat-fallback.mjs default <thinker|worker>`:
   when `agy models` lacks it the script prints the fallback
-  (`gemini-4-hydrogen-xhigh` for thinker seats, `gemini-4-hydrogen-medium` for
+  (`gemini-helium-xhigh` for thinker seats, `gemini-helium-medium` for
   workers) and the reason on stderr — tell the user which one you recommend
   and why. Supported Gemini IDs are `gemini-4-neon-{low,medium,high,xhigh}`,
   `gemini-4-carbon-{low,medium,high}`,
-  `gemini-4-argon-{low,medium,high}`, `gemini-4-hydrogen-{low,medium,high,xhigh}`,
+  `gemini-4-argon-{low,medium,high}`, `gemini-helium-{low,medium,high,xhigh}`,
   `gemini-pro-orchestrator`, `gemini-pro-orchestrator-argon`,
   `gemini-pro-orchestrator-neon`, and
-  `gemini-3.8-flash-{low,medium,high}`. Gemini 3.1 variants are prohibited.
+  `gemini-3.8-flash-{low,medium,high}`. Gemini 3.1 and Gemini Hydrogen variants are prohibited.
 
 ## Writing the file
 

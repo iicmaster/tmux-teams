@@ -20,7 +20,7 @@ import { declaredPrimaryFamilies, getReviewProfile, normalizePrimaryFamily, prov
 // other lane. That asymmetry is checked in the tests, not assumed here.
 // Master 2026-11-17: kimi is retired permanently — no route seats it. Each
 // reviewer lane runs a bmad-party-mode round-table via its advisor skill
-// (`agy-advisor hydrogen`, `codex-advisor luna`, `oc-advisor` free seats), but
+// (`agy-advisor helium`, `codex-advisor luna`, `oc-advisor` free seats), but
 // the gate keeps its own transport, acknowledgement and schema checks: the
 // round-table happens INSIDE the lane before it returns the closed-schema JSON.
 // Distinctness is now by ACKNOWLEDGED MODEL, not declared family, so the ten
@@ -47,7 +47,7 @@ export const REVIEW_TIERS = Object.freeze(['top', 'default', 'base'])
 export const TIERED_REVIEW_MATRIX = Object.freeze({
   top: Object.freeze({ codex: 'codexAstra', agy: 'agyCarbon', claude: 'claudeFable' }),
   default: Object.freeze({ codex: 'codexSol', agy: 'agy', claude: 'claude' }),
-  base: Object.freeze({ codex: 'codex', agy: 'agyHydrogen', claude: 'claudeSonnet' }),
+  base: Object.freeze({ codex: 'codex', agy: 'agyHelium', claude: 'claudeSonnet' }),
 })
 const TIERED_WALK_ORDER = Object.freeze({
   default: Object.freeze(['default', 'base', 'top']),

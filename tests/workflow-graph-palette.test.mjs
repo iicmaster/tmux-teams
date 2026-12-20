@@ -332,7 +332,7 @@ test('a palette for a seat not on the team, or for the outer controller, is stil
 
 // ── shared Antigravity Gemini quota & mandatory pinned AGY identity ──────────
 
-test('same-pool AGY Gemini Carbon-to-Hydrogen palette is refused even with distinct custom bucket labels', () => {
+test('same-pool AGY Gemini Carbon-to-Helium palette is refused even with distinct custom bucket labels', () => {
   const omittedReason = rejected(graphWith({
     teams: [
       teamOf('build', ['b_w1'], {
@@ -340,7 +340,7 @@ test('same-pool AGY Gemini Carbon-to-Hydrogen palette is refused even with disti
           b_w1: {
             palette: [
               paletteEntry('gemini-4-carbon-high', { adapter: 'agy' }),
-              paletteEntry('gemini-4-hydrogen-high', { adapter: 'agy' }),
+              paletteEntry('gemini-helium-high', { adapter: 'agy' }),
             ],
           },
         },
@@ -358,7 +358,7 @@ test('same-pool AGY Gemini Carbon-to-Hydrogen palette is refused even with disti
           b_w1: {
             palette: [
               paletteEntry('gemini-4-carbon-high', { adapter: 'agy', bucket: 'carbon' }),
-              paletteEntry('gemini-4-hydrogen-high', { adapter: 'agy', bucket: 'hydrogen' }),
+              paletteEntry('gemini-helium-high', { adapter: 'agy', bucket: 'helium' }),
             ],
           },
         },
