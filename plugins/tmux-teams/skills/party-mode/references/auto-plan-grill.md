@@ -106,7 +106,7 @@ debug_discipline:
 ## Phase 3: VALIDATE (parallel critique)
 
 1. Spawn 3–5 critique agents in one concurrent batch when the runtime supports it. If runtime limits prevent 3 critique agents, report the limit, run the maximum safe number alongside inline critique or the 3-model review, and do not claim full parallel critique.
-2. Follow the Subagent Model Routing rules in `../SKILL.md` (`gpt-6.2-sol` at `ultra` for Codex; `gemini-pro-orchestrator-neon` or `<plugin-root>/skills/tmux-teams/scripts/agy-seat-fallback.mjs default thinker` fallback with explicit `ACP_MODEL`/`ACP_EXPECT_MODEL` for AGY; Opus at max effort for Claude).
+2. Follow the Subagent Model Routing rules in `../SKILL.md` (`gpt-6.3-astra` at `ultra` for Codex; `gemini-pro-orchestrator-neon` or `<plugin-root>/skills/tmux-teams/scripts/agy-seat-fallback.mjs default thinker` fallback with explicit `ACP_MODEL`/`ACP_EXPECT_MODEL` for AGY; Opus at max effort for Claude).
 3. Give every critique agent a self-contained prompt: full Phase 2 plan, one distinct persona, explicit ask (`find objections, risks, gaps; be adversarial`), and expected output (blockers, risks, missing tests, recommended plan changes).
 4. Synthesize results in Thai. Accept, reject, or defer each objection with a reason.
 5. **Deferral rule:** Any objection that is a genuine decision (Master's priorities, risk tolerance, scope preference, or a tradeoff between valid alternatives) MUST be deferred to Phase 3.5 GRILL — never self-resolved by the PM.

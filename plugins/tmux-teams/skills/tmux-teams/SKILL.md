@@ -215,7 +215,8 @@ S="auto--${FOLDER}"                                             # one session pe
 tmux new-session -d -s "$S" -c <repo> -x 220 -y 50 2>/dev/null  # window 0 = PM shell; "duplicate session" = already up, fine
 PANE=$(tmux new-window -t "=$S" -n codex -c <repo> -P -F '#{pane_id}')   # one window per worker
 tmux set-option -t "$PANE" -w automatic-rename off              # keep the role name; tmux renames after the process otherwise
-tmux send-keys -t "$PANE" 'codex' Enter                         # target by pane id from here on
+# pin the seat (a bare `codex` inherits the account default); target by pane id from here on
+tmux send-keys -t "$PANE" 'codex --model gpt-6.3-astra -c model_reasoning_effort=ultra' Enter
 ```
 
 - Wait ~8s, then `tmux capture-pane -t "$PANE" -p` to confirm boot; handle trust
@@ -631,9 +632,9 @@ resumes automatically.
 **codex over ACP is UNLOCKED** via the official App Server adapter
 `@agentclientprotocol/codex-acp@2.7.0` (successor to the deprecated
 `zed-industries/codex-acp`): it drives the INSTALLED codex CLI, so
-`gpt-6.2-sol` + `ultra` work exactly as the Frontier-always directive
-requires (the Sol seat e2e-verified 2026-07-19 on its predecessor
-`gpt-6-sol`). Do NOT use the old zed-industries binary
+`gpt-6.3-astra` + `ultra` is the seat the Frontier-always directive
+configures (the route was e2e-verified 2026-07-19 on `gpt-6-sol`; each
+dispatch receipt names the seat it ran). Do NOT use the old zed-industries binary
 (stale embedded core; the companion maps its failure signatures to a clear
 message). tmux remains the fallback lane for codex and agy. ข้อ 7's
 plan/tasks-before-dispatch rule applies to BOTH transports.

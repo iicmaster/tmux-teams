@@ -46,7 +46,8 @@ export const REVIEW_POLICY_MODES = Object.freeze(['strict', 'tiered', 'opencode-
 export const REVIEW_TIERS = Object.freeze(['top', 'default', 'base'])
 export const TIERED_REVIEW_MATRIX = Object.freeze({
   top: Object.freeze({ codex: 'codexAstra', agy: 'agyCarbon', claude: 'claudeFable' }),
-  default: Object.freeze({ codex: 'codexSol', agy: 'agy', claude: 'claude' }),
+  // astra fills both rows on purpose: sol is never seated automatically, and the walk skips repeats.
+  default: Object.freeze({ codex: 'codexAstra', agy: 'agy', claude: 'claude' }),
   base: Object.freeze({ codex: 'codex', agy: 'agyHelium', claude: 'claudeSonnet' }),
 })
 const TIERED_WALK_ORDER = Object.freeze({

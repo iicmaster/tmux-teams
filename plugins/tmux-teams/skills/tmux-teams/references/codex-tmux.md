@@ -50,7 +50,7 @@ the session.
 ```bash
 codex --version   # command surface churns across 2026 releases — check before scripting keystrokes
 tmux new-session -d -s auto--myapp--codex -c /path/to/project -x 220 -y 50
-tmux send-keys -t auto--myapp--codex 'codex -a on-request -s workspace-write' Enter
+tmux send-keys -t auto--myapp--codex 'codex --model gpt-6.3-astra -c model_reasoning_effort=ultra -a on-request -s workspace-write' Enter
 sleep 8; tmux capture-pane -t auto--myapp--codex -p    # confirm boot; answer trust dialog before dispatching
 ```
 
@@ -77,7 +77,7 @@ is the most fragile part of the whole loop):
 | `-a, --ask-for-approval` | `untrusted` \| `on-request` \| `never` | `never` + `workspace-write` = no command-approval prompts, writes constrained to the effective workspace permission set (cwd need not be a git repo; `--add-dir` widens it) |
 | `-s, --sandbox` | `read-only` \| `workspace-write` \| `danger-full-access` | `workspace-write` blocks network by default (config `[sandbox_workspace_write] network_access`) |
 | `--dangerously-bypass-approvals-and-sandbox` (`--yolo`) | — | only in disposable/isolated environments |
-| `--model NAME` / `--config key='value'` | e.g. `gpt-6.2-sol` | per-run config.toml override |
+| `--model NAME` / `--config key='value'` | e.g. `gpt-6.3-astra` | per-run config.toml override; the TUI takes effort only as `-c model_reasoning_effort=…` (`--effort` is `codex exec` only, checked on 0.180.0) |
 | `codex resume --last` / `codex resume SESSION_ID` | — | `--last` is scoped to the **current cwd** and skips non-interactive sessions; use `--all`, `--include-non-interactive`, or an explicit id otherwise |
 
 ## 2. Submit a prompt

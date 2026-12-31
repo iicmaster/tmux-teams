@@ -82,8 +82,8 @@ Exec mode defaults to a **read-only** sandbox.
 Model keys:
 
 ```toml
-model = "gpt-6.2-sol"
-model_reasoning_effort = "xhigh"   # minimal | low | medium | high | xhigh
+model = "gpt-6.3-astra"
+model_reasoning_effort = "ultra"   # low | medium | high | xhigh | max | ultra — varies by model; list with `codex debug models`
 model_verbosity = "medium"         # low | medium | high
 model_context_window = 400000      # known bug: sometimes not respected (issue #19185)
 ```

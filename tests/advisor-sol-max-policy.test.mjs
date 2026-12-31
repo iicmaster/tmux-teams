@@ -37,6 +37,41 @@ test('codex-advisor documents model effort tiers and derived dispatch', () => {
   assert.match(skill, /edit its digits in all three copies together/);
 });
 
+test('every default Codex route and example names astra, never sol', () => {
+  for (const file of [
+    'party-auto/SKILL.md',
+    'party-mode/SKILL.md',
+    'party-mode/references/auto-execute.md',
+    'party-mode/references/auto-plan-grill.md',
+    'task-run/SKILL.md',
+    'tmux-teams/SKILL.md',
+    'tmux-teams/references/codex-cli-reference.md',
+    'tmux-teams/references/codex-tmux.md',
+    'tmux-teams/workflows/mailbox-run.js',
+  ]) {
+    const text = readFileSync(new URL(`../plugins/tmux-teams/skills/${file}`, import.meta.url), 'utf8');
+    assert.match(text, /astra/, `${file} does not name astra`);
+    assert.doesNotMatch(text, /gpt-6\.2-sol|codexSol|`sol[` ]/, `${file} still defaults to sol`);
+  }
+  // The top row already names astra, so pin the default row itself, not just the file.
+  const read = file => readFileSync(new URL(`../plugins/tmux-teams/skills/${file}`, import.meta.url), 'utf8');
+  assert.match(read('task-run/SKILL.md'), /\*\*Default \(`default`[^)]*\):\*\* `astra` \(`gpt-6\.3-astra`\)/);
+  assert.match(read('party-auto/SKILL.md'), /`default`: `astra \/ neon \/ opus`/);
+  assert.match(read('tmux-teams/references/codex-cli-reference.md'),
+    /model = "gpt-6\.3-astra"\nmodel_reasoning_effort = "ultra" .*\| ultra\b/);
+  const checks = readFileSync(new URL('../plugins/tmux-teams/skills/party-mode/references/regression-checks.md', import.meta.url), 'utf8');
+  assert.match(checks, /current Codex frontier model \(`gpt-6\.3-astra` at `ultra` reasoning effort/);
+});
+
+test('every tmux launch of codex pins astra instead of inheriting the account default', () => {
+  for (const file of ['SKILL.md', 'references/codex-tmux.md', 'workflows/mailbox-run.js']) {
+    const text = readFileSync(new URL(`../plugins/tmux-teams/skills/tmux-teams/${file}`, import.meta.url), 'utf8');
+    const launches = [...text.matchAll(/tmux send-keys [^\n']*'(codex\b[^']*)' Enter/g)].map(match => match[1]);
+    assert.equal(launches.length, 1, `${file}: expected one codex launch, found ${launches.length}`);
+    assert.match(launches[0], /^codex --model gpt-6\.3-astra -c model_reasoning_effort=ultra\b/, `${file} launches codex unpinned`);
+  }
+});
+
 test('agy-advisor documents the Neon orchestrator default and Neon / Carbon / Argon / Helium / Orchestrator / 3.8 Flash seats', () => {
   assert.match(agySkill, /\$agy-advisor\s+# default seat: gemini-pro-orchestrator-neon \(via `default thinker`\)/);
   assert.match(agySkill, /node <plugin-root>\/skills\/tmux-teams\/scripts\/agy-seat-fallback\.mjs default thinker/);
