@@ -631,8 +631,8 @@ resumes automatically.
 **codex over ACP is UNLOCKED** via the official App Server adapter
 `@agentclientprotocol/codex-acp@2.7.0` (successor to the deprecated
 `zed-industries/codex-acp`): it drives the INSTALLED codex CLI, so
-`gpt-6.2-sol` + `ultra` work exactly as the Frontier-always directive
-requires (the Sol seat e2e-verified 2026-07-19 on its predecessor
+`gpt-6.3-astra` + `ultra` work exactly as the Frontier-always directive
+requires (the route was e2e-verified 2026-07-19 on
 `gpt-6-sol`). Do NOT use the old zed-industries binary
 (stale embedded core; the companion maps its failure signatures to a clear
 message). tmux remains the fallback lane for codex and agy. ข้อ 7's

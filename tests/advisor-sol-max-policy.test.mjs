@@ -37,6 +37,26 @@ test('codex-advisor documents model effort tiers and derived dispatch', () => {
   assert.match(skill, /edit its digits in all three copies together/);
 });
 
+test('every default Codex route and example names astra, never sol', () => {
+  for (const file of [
+    'party-auto/SKILL.md',
+    'party-mode/SKILL.md',
+    'party-mode/references/auto-execute.md',
+    'party-mode/references/auto-plan-grill.md',
+    'task-run/SKILL.md',
+    'tmux-teams/SKILL.md',
+    'tmux-teams/references/codex-cli-reference.md',
+    'tmux-teams/references/codex-tmux.md',
+    'tmux-teams/workflows/mailbox-run.js',
+  ]) {
+    const text = readFileSync(new URL(`../plugins/tmux-teams/skills/${file}`, import.meta.url), 'utf8');
+    assert.match(text, /astra/, `${file} does not name astra`);
+    assert.doesNotMatch(text, /gpt-6\.2-sol|codexSol|`sol[` ]/, `${file} still defaults to sol`);
+  }
+  const checks = readFileSync(new URL('../plugins/tmux-teams/skills/party-mode/references/regression-checks.md', import.meta.url), 'utf8');
+  assert.match(checks, /current Codex frontier model \(`gpt-6\.3-astra` at `ultra` reasoning effort/);
+});
+
 test('agy-advisor documents the Neon orchestrator default and Neon / Carbon / Argon / Helium / Orchestrator / 3.8 Flash seats', () => {
   assert.match(agySkill, /\$agy-advisor\s+# default seat: gemini-pro-orchestrator-neon \(via `default thinker`\)/);
   assert.match(agySkill, /node <plugin-root>\/skills\/tmux-teams\/scripts\/agy-seat-fallback\.mjs default thinker/);
