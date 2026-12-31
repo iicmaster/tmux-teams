@@ -98,7 +98,7 @@ Party Advise:
 | UX / UI / dashboard / copy / product fit | `installed` (PM, Sally, Mary, Winston, Amelia) | `ux_product` | User flow clarity, edge states, copy/a11y, requirement alignment |
 | Release / deploy / migration / rollback / CI | `installed` or `code-review-crew` | `release_ops` | Release safety, migrations, backwards compatibility, rollback path |
 - **Frontier always (Master 2026-07-14):**
-  - **ALL Codex subagents** (thinking & execution): `gpt-6.3-astra` at `ultra` reasoning effort, passed explicitly via `ACP_MODEL` and `ACP_REASONING_EFFORT` (+ `ACP_EXPECT_*`). Never inherit defaults or route to Spark / pre-6.3 `astra` aliases.
+  - **ALL Codex subagents** (thinking & execution): `gpt-6.3-astra` at `ultra` reasoning effort, passed explicitly via `ACP_MODEL` and `ACP_REASONING_EFFORT` (+ `ACP_EXPECT_*`). Never inherit defaults or route to Spark / pre-6.2 aliases / pre-6.3 `astra` aliases.
   - **ALL Claude subagents:** Opus at maximum reasoning effort.
   - **ALL AGY / Gemini subagents (`agy >= 1.5.8`):** `gemini-pro-orchestrator-neon` (Master 2026-11-19). Fall back only when `agy models` succeeds and lacks it via `node <plugin-root>/skills/tmux-teams/scripts/agy-seat-fallback.mjs default <thinker|worker>` (`gemini-helium-xhigh` thinker / `gemini-helium-medium` worker). Always pass `ACP_MODEL` and `ACP_EXPECT_MODEL`. Gemini 3.1 and Gemini Hydrogen variants are prohibited. Never fall back on 429/quota.
   - **Other runtimes:** Map to best available frontier thinking / fast execution model and report limitations honestly.
