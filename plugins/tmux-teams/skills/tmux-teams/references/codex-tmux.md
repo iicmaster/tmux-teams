@@ -50,7 +50,7 @@ the session.
 ```bash
 codex --version   # command surface churns across 2026 releases — check before scripting keystrokes
 tmux new-session -d -s auto--myapp--codex -c /path/to/project -x 220 -y 50
-tmux send-keys -t auto--myapp--codex 'codex -a on-request -s workspace-write' Enter
+tmux send-keys -t auto--myapp--codex 'codex --model gpt-6.3-astra -c model_reasoning_effort=ultra -a on-request -s workspace-write' Enter
 sleep 8; tmux capture-pane -t auto--myapp--codex -p    # confirm boot; answer trust dialog before dispatching
 ```
 
