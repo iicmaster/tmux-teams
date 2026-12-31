@@ -53,6 +53,12 @@ test('every default Codex route and example names astra, never sol', () => {
     assert.match(text, /astra/, `${file} does not name astra`);
     assert.doesNotMatch(text, /gpt-6\.2-sol|codexSol|`sol[` ]/, `${file} still defaults to sol`);
   }
+  // The top row already names astra, so pin the default row itself, not just the file.
+  const read = file => readFileSync(new URL(`../plugins/tmux-teams/skills/${file}`, import.meta.url), 'utf8');
+  assert.match(read('task-run/SKILL.md'), /\*\*Default \(`default`[^)]*\):\*\* `astra` \(`gpt-6\.3-astra`\)/);
+  assert.match(read('party-auto/SKILL.md'), /`default`: `astra \/ neon \/ opus`/);
+  assert.match(read('tmux-teams/references/codex-cli-reference.md'),
+    /model = "gpt-6\.3-astra"\nmodel_reasoning_effort = "ultra" .*\| ultra\b/);
   const checks = readFileSync(new URL('../plugins/tmux-teams/skills/party-mode/references/regression-checks.md', import.meta.url), 'utf8');
   assert.match(checks, /current Codex frontier model \(`gpt-6\.3-astra` at `ultra` reasoning effort/);
 });
